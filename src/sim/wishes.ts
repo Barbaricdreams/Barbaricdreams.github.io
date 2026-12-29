@@ -1,6 +1,7 @@
 import { findConnectedCluster } from '../math/spherical';
+import { hasBlessing } from './blessings';
 import { BIOME_LABELS } from './synergy';
-import type { BiomeType, TileCell, TileState, WorldWish } from './types';
+import type { BiomeType, BlessingId, TileCell, TileState, WorldWish } from './types';
 
 function hasEmptyNeighbor(cells: readonly TileCell[], tiles: readonly TileState[], tileId: number): boolean {
   return cells[tileId].neighbors.some((nbId) => tiles[nbId].biome === null);
@@ -17,6 +18,13 @@ function countNeighborBiome(
     if (tiles[nbId].biome === biome) count++;
   }
   return count;
+}
+
+/**
+ * Computes effective reward tiles for a completed wish, factoring in the Abundant Harvest blessing.
+ */
+export function getWishRewardTiles(wish: WorldWish, blessings: readonly BlessingId[] = []): number {
+  return wish.rewardTiles + (hasBlessing(blessings, 'abundant_harvest') ? 3 : 0);
 }
 
 /**
@@ -120,6 +128,48 @@ export function evaluateWishes(
         break;
       }
 
+      case 'volcano_caldera': {
+        if (tile.biome === 'volcano' && tile.evolution === 'caldera_lagoon') {
+          progress = 1;
+          completed = true;
+        } else if (tile.biome === 'volcano') {
+          const oceans = countNeighborBiome(cells, tiles, wish.tileId, 'ocean');
+          progress = Math.min(0.9, oceans / 2);
+        }
+        break;
+      }
+
+      case 'sanctuary_harmony': {
+        if (
+          tile.biome === 'sanctuary' &&
+          (tile.evolution === 'coral_sanctuary' || tile.evolution === 'sky_temple')
+        ) {
+          progress = 1;
+          completed = true;
+        } else if (tile.biome === 'sanctuary') {
+          progress = 0.4;
+        }
+        break;
+      }
+
+      case 'sky_temple': {
+        if (tile.biome === 'sanctuary' && tile.evolution === 'sky_temple') {
+          progress = 1;
+          completed = true;
+        } else if (tile.biome === 'sanctuary') {
+          progress = 0.4;
+        }
+        break;
+      }
+
+      case 'ley_shrine': {
+        if (tile.biome !== null) {
+          progress = 1;
+          completed = true;
+        }
+        break;
+      }
+
       case 'biome_target': {
         if (wish.targetBiome && tile.biome === wish.targetBiome) {
           progress = 1;
@@ -133,7 +183,6 @@ export function evaluateWishes(
     if (completed) {
       newlyCompleted.push(updated);
     } else {
-      // Drop impossible wishes if the focal tile was erased or overwritten with an incompatible biome
       const stillPossible = isWishStillPossible(cells, tiles, updated);
       if (stillPossible) {
         activeWishes.push(updated);
@@ -166,6 +215,12 @@ function isWishStillPossible(
       return tile.biome === 'ocean' && hasEmptyNeighbor(cells, tiles, wish.tileId);
     case 'stargazer':
       return tile.biome === null || tile.biome === 'observatory';
+    case 'volcano_caldera':
+      return tile.biome === 'volcano' && hasEmptyNeighbor(cells, tiles, wish.tileId);
+    case 'sanctuary_harmony':
+    case 'sky_temple':
+      return tile.biome === 'sanctuary' && hasEmptyNeighbor(cells, tiles, wish.tileId);
+    case 'ley_shrine':
     case 'biome_target':
       return tile.biome === null;
   }
@@ -266,21 +321,64 @@ export function generateWish(
       });
     }
 
-    if (placedCount >= 8 && tile.biome === null && cell.isPentagon) {
+    if (tile.biome === 'volcano' && tile.evolution !== 'caldera_lagoon' && hasEmptyNeighbor(cells, tiles, i)) {
+      const oceans = countNeighborBiome(cells, tiles, i, 'ocean');
+      const empties = cell.neighbors.filter((nb) => tiles[nb].biome === null).length;
+      if (oceans + empties >= 2) {
+        candidates.push({
+          tileId: i,
+          type: 'volcano_caldera',
+          title: 'Cool this Volcano into a Caldera Lagoon',
+          targetBiome: 'ocean',
+          rewardTiles: 5,
+          rewardHarmony: 9,
+          progress: Math.min(0.9, oceans / 2),
+          completed: false,
+        });
+      }
+    }
+
+    if (tile.biome === 'sanctuary' && tile.evolution === 'none' && hasEmptyNeighbor(cells, tiles, i)) {
       candidates.push({
         tileId: i,
-        type: 'stargazer',
-        title: 'Crown this Ley Node with an Observatory',
-        targetBiome: 'observatory',
-        rewardTiles: 6,
+        type: 'sanctuary_harmony',
+        title: 'Awaken this Sanctuary beside Ocean or Mountain',
+        targetBiome: 'mountain',
+        rewardTiles: 5,
         rewardHarmony: 10,
-        progress: 0,
+        progress: 0.4,
         completed: false,
       });
     }
+
+    if (placedCount >= 8 && tile.biome === null && cell.isPentagon) {
+      const hasAdjacentPlaced = cell.neighbors.some((nb) => tiles[nb].biome !== null);
+      if (hasAdjacentPlaced) {
+        candidates.push({
+          tileId: i,
+          type: 'ley_shrine',
+          title: 'Awaken this Dormant Ley Shrine',
+          rewardTiles: 5,
+          rewardHarmony: 10,
+          progress: 0,
+          completed: false,
+        });
+      } else {
+        candidates.push({
+          tileId: i,
+          type: 'stargazer',
+          title: 'Crown this Ley Node with an Observatory',
+          targetBiome: 'observatory',
+          rewardTiles: 6,
+          rewardHarmony: 10,
+          progress: 0,
+          completed: false,
+        });
+      }
+    }
   }
 
-  // Fallback for fresh/mostly empty planets: suggest a cozy biome on an empty tile near placed tiles
+  // Fallback for fresh/mostly empty planets: suggest a cozy biome on an empty tile
   if (candidates.length === 0) {
     const emptyTiles: number[] = [];
     for (let i = 0; i < tiles.length; i++) {
@@ -296,8 +394,8 @@ export function generateWish(
       zone === 'polar'
         ? ['mountain', 'forest', 'ocean']
         : zone === 'equatorial'
-          ? ['ocean', 'desert', 'meadow']
-          : ['meadow', 'forest', 'village', 'ocean'];
+          ? ['ocean', 'desert', 'meadow', 'volcano']
+          : ['meadow', 'forest', 'village', 'ocean', 'sanctuary'];
     const targetBiome = biomePool[Math.floor(rng() * biomePool.length)];
 
     candidates.push({

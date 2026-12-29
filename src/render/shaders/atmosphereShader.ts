@@ -16,6 +16,20 @@ export interface AuroraUniforms {
   uIntensity: THREE.IUniform<number>;
 }
 
+export interface SunCoronaUniforms {
+  [uniform: string]: THREE.IUniform<unknown>;
+  uTime: THREE.IUniform<number>;
+  uCoreColor: THREE.IUniform<THREE.Color>;
+  uHaloColor: THREE.IUniform<THREE.Color>;
+  uIntensity: THREE.IUniform<number>;
+}
+
+export interface StarfieldUniforms {
+  [uniform: string]: THREE.IUniform<unknown>;
+  uTime: THREE.IUniform<number>;
+  uPixelRatio: THREE.IUniform<number>;
+}
+
 const ATMOSPHERE_VERTEX_SHADER = /* glsl */ `
 varying vec3 vWorldNormal;
 varying vec3 vWorldPos;
@@ -122,6 +136,87 @@ void main() {
 }
 `;
 
+// Glowing Sun Corona additive billboard shader
+const SUN_CORONA_VERTEX_SHADER = /* glsl */ `
+varying vec2 vUv;
+
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const SUN_CORONA_FRAGMENT_SHADER = /* glsl */ `
+uniform float uTime;
+uniform vec3 uCoreColor;
+uniform vec3 uHaloColor;
+uniform float uIntensity;
+
+varying vec2 vUv;
+
+void main() {
+  vec2 centered = vUv * 2.0 - 1.0;
+  float dist = length(centered);
+  if (dist > 1.0) discard;
+
+  float angle = atan(centered.y, centered.x);
+  // Subtle animated solar flare rays
+  float ray1 = sin(angle * 7.0 + uTime * 0.55) * 0.5 + 0.5;
+  float ray2 = cos(angle * 11.0 - uTime * 0.38) * 0.5 + 0.5;
+  float rays = 0.84 + 0.16 * (ray1 * 0.6 + ray2 * 0.4);
+
+  float core = exp(-dist * dist * 16.0);
+  float innerHalo = exp(-dist * 3.8) * rays;
+  float outerHalo = pow(max(1.0 - dist, 0.0), 2.8) * 0.55 * rays;
+
+  vec3 color = mix(uHaloColor, uCoreColor, clamp(core * 1.4, 0.0, 1.0));
+  float alpha = clamp((core * 1.15 + innerHalo * 0.72 + outerHalo) * uIntensity, 0.0, 1.0);
+  gl_FragColor = vec4(color * alpha, alpha);
+}
+`;
+
+// Custom Twinkling Starfield point shader for OLED deep space
+const STARFIELD_VERTEX_SHADER = /* glsl */ `
+attribute float aSize;
+attribute float aPhase;
+attribute float aTwinkleSpeed;
+
+uniform float uTime;
+uniform float uPixelRatio;
+
+varying vec3 vColor;
+varying float vTwinkle;
+
+void main() {
+  vColor = color;
+  float wave = sin(uTime * aTwinkleSpeed + aPhase) * 0.5 + 0.5;
+  vTwinkle = 0.52 + 0.48 * (wave * wave);
+
+  vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+  float ptSize = aSize * uPixelRatio * (34.0 / max(-mvPosition.z, 1.0));
+  gl_PointSize = clamp(ptSize * (0.88 + 0.24 * vTwinkle), 1.2, 11.0);
+  gl_Position = projectionMatrix * mvPosition;
+}
+`;
+
+const STARFIELD_FRAGMENT_SHADER = /* glsl */ `
+varying vec3 vColor;
+varying float vTwinkle;
+
+void main() {
+  vec2 c = gl_PointCoord * 2.0 - 1.0;
+  float d = length(c);
+  if (d > 1.0) discard;
+
+  // Soft circular glowing core + faint airy halo
+  float core = exp(-d * d * 7.5);
+  float halo = pow(1.0 - d, 2.6) * 0.45;
+  float alpha = clamp((core + halo) * vTwinkle, 0.0, 1.0);
+
+  gl_FragColor = vec4(vColor * (0.85 + core * 0.65), alpha);
+}
+`;
+
 export function createAtmosphereMaterial(): {
   material: THREE.ShaderMaterial;
   uniforms: AtmosphereUniforms;
@@ -164,6 +259,52 @@ export function createAuroraMaterial(): {
     side: THREE.DoubleSide,
     blending: THREE.AdditiveBlending,
     transparent: true,
+    depthWrite: false,
+  });
+
+  return { material, uniforms };
+}
+
+export function createSunCoronaMaterial(): {
+  material: THREE.ShaderMaterial;
+  uniforms: SunCoronaUniforms;
+} {
+  const uniforms: SunCoronaUniforms = {
+    uTime: { value: 0 },
+    uCoreColor: { value: new THREE.Color('#fff9dc') },
+    uHaloColor: { value: new THREE.Color('#ffb85c') },
+    uIntensity: { value: 1.0 },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: SUN_CORONA_VERTEX_SHADER,
+    fragmentShader: SUN_CORONA_FRAGMENT_SHADER,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+
+  return { material, uniforms };
+}
+
+export function createStarfieldMaterial(pixelRatio = 1): {
+  material: THREE.ShaderMaterial;
+  uniforms: StarfieldUniforms;
+} {
+  const uniforms: StarfieldUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: pixelRatio },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: STARFIELD_VERTEX_SHADER,
+    fragmentShader: STARFIELD_FRAGMENT_SHADER,
+    vertexColors: true,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
 

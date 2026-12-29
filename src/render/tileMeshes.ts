@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import { PLANET_GRID, mulberry32 } from '../math/geodesic';
-import type { BiomeType, EvolutionState, TileCell, TileState, WorldWish } from '../sim/types';
+import type {
+  BiomeType,
+  CosmeticThemeId,
+  EvolutionState,
+  TileCell,
+  TileState,
+  WorldWish,
+} from '../sim/types';
 import { createWaterMaterial, type WaterShaderUniforms } from './shaders/waterShader';
+import { COSMETIC_THEMES, getCosmeticTheme, type CosmeticThemePalette } from './themes';
 
 export const PLANET_RADIUS = 1.6;
 export const OCEAN_WATER_HEIGHT = 0.012;
@@ -30,6 +38,8 @@ const BIOME_BASE_HEIGHT: Record<BiomeType, number> = {
   windmill: 0.046,
   observatory: 0.052,
   mountain: 0.072,
+  volcano: 0.068,
+  sanctuary: 0.056,
 };
 
 const BIOME_PREVIEW_COLORS: Record<BiomeType, string> = {
@@ -41,6 +51,8 @@ const BIOME_PREVIEW_COLORS: Record<BiomeType, string> = {
   village: '#e08b5c',
   windmill: '#e8c468',
   observatory: '#9f8ce8',
+  volcano: '#f06438',
+  sanctuary: '#66e6de',
 };
 
 export function getTileSurfaceHeight(tile: TileState, cell: TileCell): number {
@@ -75,6 +87,18 @@ export function getTileSurfaceHeight(tile: TileState, cell: TileCell): number {
     case 'golden_wheat':
       h += 0.003;
       break;
+    case 'magma_spire':
+      h += 0.022;
+      break;
+    case 'caldera_lagoon':
+      h -= 0.008;
+      break;
+    case 'sky_temple':
+      h += 0.02;
+      break;
+    case 'coral_sanctuary':
+      h -= 0.006;
+      break;
     default:
       break;
   }
@@ -88,19 +112,20 @@ export function getTileSurfaceHeight(tile: TileState, cell: TileCell): number {
 function getTileColors(
   tile: TileState,
   cell: TileCell,
+  theme: CosmeticThemePalette,
   outTop: THREE.Color,
   outSide: THREE.Color,
   outApex: THREE.Color
 ): void {
   if (!tile.biome) {
     if (cell.isPentagon) {
-      outTop.set('#4c5f82');
-      outApex.set('#5c739c');
-      outSide.set('#303c54');
+      outTop.set(theme.pentagonTop);
+      outApex.set(theme.pentagonApex);
+      outSide.set(theme.pentagonSide);
     } else {
-      outTop.set('#3b465c');
-      outApex.set('#455169');
-      outSide.set('#283042');
+      outTop.set(theme.emptyTop);
+      outApex.set(theme.emptyApex);
+      outSide.set(theme.emptySide);
     }
     return;
   }
@@ -117,42 +142,42 @@ function getTileColors(
         outApex.set('#e8c968');
         outSide.set('#967c3a');
       } else if (tile.evolution === 'wildflower_valley') {
-        outTop.set('#73cc70');
-        outApex.set('#84d97e');
-        outSide.set('#4a8a4b');
+        outTop.set(theme.meadowTop).offsetHSL(0, 0.06, 0.04);
+        outApex.set(theme.meadowApex).offsetHSL(0, 0.08, 0.05);
+        outSide.set(theme.meadowSide);
       } else if (cell.climateZone === 'polar') {
-        outTop.set('#86b592');
-        outApex.set('#9bc4a5');
-        outSide.set('#557860');
+        outTop.set(theme.meadowPolarTop);
+        outApex.set(theme.meadowPolarApex);
+        outSide.set(theme.meadowPolarSide);
       } else {
-        outTop.set('#6ec26b');
-        outApex.set('#7dcf78');
-        outSide.set('#478449');
+        outTop.set(theme.meadowTop);
+        outApex.set(theme.meadowApex);
+        outSide.set(theme.meadowSide);
       }
       break;
     case 'forest':
       if (tile.evolution === 'ancient_canopy') {
-        outTop.set('#2e7549');
-        outApex.set('#388555');
-        outSide.set('#1e4f32');
+        outTop.set(theme.forestAncientTop);
+        outApex.set(theme.forestAncientApex);
+        outSide.set(theme.forestAncientSide);
       } else if (cell.climateZone === 'polar') {
         outTop.set('#4c7c6a');
         outApex.set('#5e8f7d');
         outSide.set('#325448');
       } else {
-        outTop.set('#3e8e57');
-        outApex.set('#4aa065');
-        outSide.set('#28603b');
+        outTop.set(theme.forestTop);
+        outApex.set(theme.forestApex);
+        outSide.set(theme.forestSide);
       }
       break;
     case 'mountain':
       if (tile.evolution === 'snow_peak') {
         outTop.set('#a3b1bd');
-        outApex.set('#eaf2f7');
+        outApex.set('#eef6fc');
         outSide.set('#606c78');
       } else if (tile.evolution === 'glacial_spring') {
         outTop.set('#7c98a8');
-        outApex.set('#cde3ee');
+        outApex.set('#cfe8f5');
         outSide.set('#4e6473');
       } else {
         outTop.set('#828894');
@@ -177,29 +202,65 @@ function getTileColors(
         outApex.set('#d4c29e');
         outSide.set('#87775b');
       } else if (tile.evolution === 'prosperous_hamlet') {
-        outTop.set('#8ec06b');
-        outApex.set('#a1cf7c');
-        outSide.set('#5b8244');
+        outTop.set(theme.meadowTop).lerp(new THREE.Color('#b5cc72'), 0.25);
+        outApex.set(theme.meadowApex).lerp(new THREE.Color('#c8db84'), 0.25);
+        outSide.set(theme.meadowSide);
       } else {
-        outTop.set('#82b468');
-        outApex.set('#92c278');
-        outSide.set('#537842');
+        outTop.set(theme.meadowTop).lerp(new THREE.Color('#9ab86c'), 0.2);
+        outApex.set(theme.meadowApex).lerp(new THREE.Color('#adc97d'), 0.2);
+        outSide.set(theme.meadowSide);
       }
       break;
     case 'windmill':
-      outTop.set('#a2c468');
-      outApex.set('#b7d47c');
-      outSide.set('#6c8744');
+      outTop.set(theme.meadowTop).lerp(new THREE.Color('#c9c964'), 0.35);
+      outApex.set(theme.meadowApex).lerp(new THREE.Color('#dbdb74'), 0.35);
+      outSide.set(theme.meadowSide);
       break;
     case 'observatory':
       if (tile.evolution === 'stargazer_spire') {
         outTop.set('#7b76a8');
-        outApex.set('#9b95cf');
+        outApex.set('#a39cd9');
         outSide.set('#4c4870');
       } else {
         outTop.set('#87849c');
         outApex.set('#9d9ab5');
         outSide.set('#565468');
+      }
+      break;
+    case 'volcano':
+      if (tile.evolution === 'caldera_lagoon') {
+        // Basalt rim around luminous turquoise geothermal lagoon
+        outTop.set('#4c454d');
+        outApex.set('#3bd6c6');
+        outSide.set('#2e2930');
+      } else if (tile.evolution === 'magma_spire') {
+        // Incandescent obsidian + blazing lava core
+        outTop.set('#4d3538');
+        outApex.set('#ff8f2e');
+        outSide.set('#2a1d22');
+      } else {
+        // Volcanic ash basalt + warm magma-crater vertex tinting
+        outTop.set('#544446');
+        outApex.set('#ff6829');
+        outSide.set('#33282b');
+      }
+      break;
+    case 'sanctuary':
+      if (tile.evolution === 'sky_temple') {
+        // Radiant crystal-floor pearl & celestial violet glow
+        outTop.set('#8e9cf2');
+        outApex.set('#d8e6ff');
+        outSide.set('#4f5799');
+      } else if (tile.evolution === 'coral_sanctuary') {
+        // Luminous coral reef floor + turquoise crystal
+        outTop.set('#54d4c6');
+        outApex.set('#ff9bb3');
+        outSide.set('#2e7d7d');
+      } else {
+        // Mystical jade-crystal sanctuary floor glow
+        outTop.set('#56bfb8');
+        outApex.set('#9efaf2');
+        outSide.set('#327578');
       }
       break;
   }
@@ -243,11 +304,16 @@ export class TileMeshSystem {
   private ghostTileId: number | null = null;
   private ghostPulse = 0;
 
+  private readonly inspectMesh: THREE.Mesh;
+  private readonly inspectMat: THREE.MeshBasicMaterial;
+  private inspectTileId: number | null = null;
+
   private readonly wishMesh: THREE.InstancedMesh;
   private activeWishes: readonly WorldWish[] = [];
 
   private readonly springs: TileSpring[] = [];
   private tileStates: readonly TileState[] = [];
+  private theme: CosmeticThemePalette = COSMETIC_THEMES.classic;
 
   // Reusable scratch objects to avoid GC in hot loops
   private readonly tmpA = new THREE.Vector3();
@@ -259,6 +325,8 @@ export class TileMeshSystem {
   private readonly tmpColTop = new THREE.Color();
   private readonly tmpColSide = new THREE.Color();
   private readonly tmpColApex = new THREE.Color();
+  private readonly tmpColEdge = new THREE.Color();
+  private readonly tmpColBeach = new THREE.Color();
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
@@ -326,7 +394,7 @@ export class TileMeshSystem {
       }
     }
 
-    // 1. Merged Terrain Mesh (1 draw call)
+    // 1. Merged Terrain Mesh (1 draw call) — real-time shadow casting & receiving
     this.terrainPos = new Float32Array(totalTerrainVerts * 3);
     this.terrainNorm = new Float32Array(totalTerrainVerts * 3);
     this.terrainCol = new Float32Array(totalTerrainVerts * 3);
@@ -378,7 +446,7 @@ export class TileMeshSystem {
     this.leyMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.82,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -401,13 +469,26 @@ export class TileMeshSystem {
     this.ghostMesh.visible = false;
     this.group.add(this.ghostMesh);
 
-    // 5. World Wish floating crystal beacons (1 draw call)
-    const wishGeo = new THREE.OctahedronGeometry(0.042, 0);
-    wishGeo.scale(0.85, 1.35, 0.85);
+    // 5. Inspected Tile Highlight Ring Mesh (1 draw call when inspecting)
+    this.inspectMat = new THREE.MeshBasicMaterial({
+      color: '#8ff7ff',
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.inspectMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.inspectMat);
+    this.inspectMesh.visible = false;
+    this.group.add(this.inspectMesh);
+
+    // 6. World Wish floating crystal beacons (1 draw call)
+    const wishGeo = new THREE.OctahedronGeometry(0.052, 0);
+    wishGeo.scale(0.85, 1.38, 0.85);
     const wishMat = new THREE.MeshStandardMaterial({
       color: '#ffe07d',
       emissive: '#ffb838',
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 0.95,
       roughness: 0.25,
       metalness: 0.3,
       flatShading: true,
@@ -481,6 +562,73 @@ export class TileMeshSystem {
     return { geo, colors };
   }
 
+  public setCosmeticTheme(themeId: CosmeticThemeId): void {
+    this.theme = getCosmeticTheme(themeId);
+    this.waterUniforms.uShallowColor.value.set(this.theme.waterShallow);
+    this.waterUniforms.uDeepColor.value.set(this.theme.waterDeep);
+    this.waterUniforms.uNightColor.value.set(this.theme.waterNight);
+    this.waterUniforms.uFoamColor.value.set(this.theme.waterFoam);
+    this.waterUniforms.uBiolume.value = this.theme.waterBiolume;
+
+    if (this.tileStates.length === this.cells.length) {
+      for (let i = 0; i < this.cells.length; i++) {
+        this.writeTileGeometry(i);
+      }
+      this.terrainGeo.attributes.color.needsUpdate = true;
+    }
+  }
+
+  public setInspectedTile(tileId: number | null): void {
+    this.inspectTileId = tileId;
+    if (tileId === null || tileId < 0 || tileId >= this.cells.length) {
+      this.inspectMesh.visible = false;
+      return;
+    }
+
+    const cell = this.cells[tileId];
+    const state = this.tileStates[tileId];
+    const surfH = state ? getTileSurfaceHeight(state, cell) : 0.04;
+    const r = PLANET_RADIUS + surfH + 0.016;
+    const n = cell.vertices.length;
+    const positions: number[] = [];
+
+    for (let e = 0; e < n; e++) {
+      const v0 = cell.vertices[e];
+      const v1 = cell.vertices[(e + 1) % n];
+
+      const o0x = (cell.center.x * 0.01 + v0.x * 0.99) * r;
+      const o0y = (cell.center.y * 0.01 + v0.y * 0.99) * r;
+      const o0z = (cell.center.z * 0.01 + v0.z * 0.99) * r;
+
+      const o1x = (cell.center.x * 0.01 + v1.x * 0.99) * r;
+      const o1y = (cell.center.y * 0.01 + v1.y * 0.99) * r;
+      const o1z = (cell.center.z * 0.01 + v1.z * 0.99) * r;
+
+      const i0x = (cell.center.x * 0.16 + v0.x * 0.84) * r;
+      const i0y = (cell.center.y * 0.16 + v0.y * 0.84) * r;
+      const i0z = (cell.center.z * 0.16 + v0.z * 0.84) * r;
+
+      const i1x = (cell.center.x * 0.16 + v1.x * 0.84) * r;
+      const i1y = (cell.center.y * 0.16 + v1.y * 0.84) * r;
+      const i1z = (cell.center.z * 0.16 + v1.z * 0.84) * r;
+
+      positions.push(
+        o0x, o0y, o0z,
+        o1x, o1y, o1z,
+        i1x, i1y, i1z,
+        o0x, o0y, o0z,
+        i1x, i1y, i1z,
+        i0x, i0y, i0z
+      );
+    }
+
+    this.inspectMesh.geometry.dispose();
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    this.inspectMesh.geometry = geo;
+    this.inspectMesh.visible = true;
+  }
+
   public syncTiles(tiles: readonly TileState[], wishes: readonly WorldWish[]): void {
     this.tileStates = tiles;
     this.activeWishes = wishes.filter((w) => !w.completed);
@@ -501,6 +649,10 @@ export class TileMeshSystem {
     this.waterGeo.computeBoundingSphere();
 
     this.updateLeyNodeColors(0);
+
+    if (this.inspectTileId !== null) {
+      this.setInspectedTile(this.inspectTileId);
+    }
   }
 
   /**
@@ -547,7 +699,7 @@ export class TileMeshSystem {
 
     this.ghostMat.color.set(colorHex);
     this.ghostMat.emissive.set(colorHex);
-    this.ghostMat.emissiveIntensity = valid ? 0.5 : 0.65;
+    this.ghostMat.emissiveIntensity = valid ? 0.52 : 0.65;
     this.ghostMat.opacity = valid ? 0.58 : 0.45;
 
     // Rebuild lightweight ghost polygon cap
@@ -652,6 +804,11 @@ export class TileMeshSystem {
     // Pulse pentagon Ley Node rims gently
     this.updateLeyNodeColors(elapsed);
 
+    // Pulse inspected tile highlight ring
+    if (this.inspectMesh.visible) {
+      this.inspectMat.opacity = 0.62 + Math.sin(elapsed * 4.5) * 0.28;
+    }
+
     // Animate ghost preview bob
     if (this.ghostMesh.visible && this.ghostTileId !== null) {
       this.ghostPulse += clampedDt * 4.2;
@@ -670,7 +827,7 @@ export class TileMeshSystem {
       if (!cell || !state) continue;
 
       const surfH = getTileSurfaceHeight(state, cell);
-      const bob = 0.24 + Math.sin(elapsed * 3.1 + i * 1.7) * 0.025;
+      const bob = 0.28 + Math.sin(elapsed * 3.1 + i * 1.7) * 0.028;
       const r = PLANET_RADIUS + surfH + bob;
 
       this.tmpA.set(cell.center.x, cell.center.y, cell.center.z);
@@ -680,7 +837,7 @@ export class TileMeshSystem {
       const spinQ = new THREE.Quaternion().setFromAxisAngle(this.tmpA, elapsed * 1.8 + i);
       this.tmpQuat.premultiply(spinQ);
 
-      const pulse = 0.92 + Math.sin(elapsed * 4.5 + i) * 0.14;
+      const pulse = 0.94 + Math.sin(elapsed * 4.5 + i) * 0.14;
       this.tmpScale.setScalar(pulse);
       this.tmpC.set(cell.center.x * r, cell.center.y * r, cell.center.z * r);
       this.tmpMat4.compose(this.tmpC, this.tmpQuat, this.tmpScale);
@@ -694,17 +851,17 @@ export class TileMeshSystem {
   private updateLeyNodeColors(elapsed: number): void {
     const pentagons = this.cells.filter((c) => c.isPentagon);
     let ptr = 0;
-    const pulse = 0.65 + Math.sin(elapsed * 2.2) * 0.35;
+    const pulse = 0.65 + Math.sin(elapsed * 2.4) * 0.35;
 
     for (let p = 0; p < pentagons.length; p++) {
       const cell = pentagons[p];
       const state = this.tileStates[cell.id];
       const filled = state && state.biome !== null;
 
-      // Empty pentagons glow crystalline cyan-gold; filled ones soften to warm gold
-      const r = filled ? 0.45 * pulse : 0.42 + 0.38 * pulse;
-      const g = filled ? 0.36 * pulse : 0.78 + 0.2 * pulse;
-      const b = filled ? 0.18 * pulse : 0.95;
+      // Empty pentagons glow crystalline cyan-gold; filled ones radiate warm awakened gold
+      const r = filled ? 0.62 + 0.32 * pulse : 0.44 + 0.38 * pulse;
+      const g = filled ? 0.48 + 0.34 * pulse : 0.8 + 0.18 * pulse;
+      const b = filled ? 0.22 + 0.16 * pulse : 0.98;
 
       for (let v = 0; v < 30; v++) {
         this.leyColors[ptr++] = r;
@@ -754,7 +911,10 @@ export class TileMeshSystem {
     const n = cell.vertices.length;
 
     const springOffset = this.springs[tileId].offset;
-    const rawH = state.biome ? BIOME_BASE_HEIGHT[state.biome] + range.microHeight : 0.008 + (cell.isPentagon ? 0.005 : 0);
+    const rawH = state.biome
+      ? BIOME_BASE_HEIGHT[state.biome] + range.microHeight
+      : 0.008 + (cell.isPentagon ? 0.005 : 0);
+
     let evoBonus = 0;
     if (state.evolution === 'snow_peak') evoBonus = 0.024;
     else if (state.evolution === 'glacial_spring') evoBonus = 0.008;
@@ -762,18 +922,32 @@ export class TileMeshSystem {
     else if (state.evolution === 'stargazer_spire') evoBonus = 0.014;
     else if (state.evolution === 'harbor') evoBonus = -0.008;
     else if (state.evolution === 'prosperous_hamlet') evoBonus = 0.005;
+    else if (state.evolution === 'wildflower_valley' || state.evolution === 'golden_wheat') evoBonus = 0.003;
+    else if (state.evolution === 'magma_spire') evoBonus = 0.022;
+    else if (state.evolution === 'caldera_lagoon') evoBonus = -0.008;
+    else if (state.evolution === 'sky_temple') evoBonus = 0.02;
+    else if (state.evolution === 'coral_sanctuary') evoBonus = -0.006;
 
     const topH = rawH + evoBonus + springOffset;
     const outerTopR = PLANET_RADIUS + topH - 0.008;
     const innerTopR = PLANET_RADIUS + topH;
     const baseR = PLANET_RADIUS - 0.055;
 
-    // Apex lift creates faceted peaks for mountains and gentle domes for rolling terrain
+    // Apex lift creates faceted peaks for mountains/volcanoes and gentle domes for rolling terrain
     let apexLift = 0.004;
     if (state.biome === 'mountain') {
-      apexLift = state.evolution === 'snow_peak' ? 0.145 : 0.105;
+      apexLift = state.evolution === 'snow_peak' ? 0.16 : 0.118;
+    } else if (state.biome === 'volcano') {
+      apexLift =
+        state.evolution === 'caldera_lagoon'
+          ? -0.01
+          : state.evolution === 'magma_spire'
+            ? 0.075
+            : 0.055;
     } else if (state.biome === 'desert') {
       apexLift = state.evolution === 'emerald_oasis' ? -0.012 : 0.018;
+    } else if (state.biome === 'sanctuary') {
+      apexLift = state.evolution === 'sky_temple' ? 0.022 : 0.01;
     } else if (state.biome === 'ocean') {
       apexLift = -0.006;
     } else if (state.biome === null) {
@@ -785,15 +959,36 @@ export class TileMeshSystem {
     const cy = cell.center.y * apexR;
     const cz = cell.center.z * apexR;
 
-    getTileColors(state, cell, this.tmpColTop, this.tmpColSide, this.tmpColApex);
+    getTileColors(state, cell, this.theme, this.tmpColTop, this.tmpColSide, this.tmpColApex);
+
+    // Can this land tile display a warm golden-sand beach rim on edges bordering Ocean?
+    const canHaveBeach =
+      state.biome !== null &&
+      state.biome !== 'ocean' &&
+      state.biome !== 'mountain' &&
+      state.biome !== 'volcano';
+    if (canHaveBeach) {
+      this.tmpColBeach.set(this.theme.beachSand);
+    }
 
     let vIdx = range.terrainStart;
     const outerInset = 0.985;
-    const innerInset = state.biome === 'mountain' ? 0.72 : 0.85;
+    const innerInset =
+      state.biome === 'mountain' || state.biome === 'volcano' ? 0.72 : 0.84;
 
     for (let e = 0; e < n; e++) {
       const v0 = cell.vertices[e];
       const v1 = cell.vertices[(e + 1) % n];
+
+      // Check if this edge borders an Ocean tile for handcrafted shoreline beach rims
+      const nbId = range.edgeNeighbors[e];
+      const nbIsOcean = canHaveBeach && this.tileStates[nbId]?.biome === 'ocean';
+
+      if (nbIsOcean) {
+        this.tmpColEdge.copy(this.tmpColBeach);
+      } else {
+        this.tmpColEdge.copy(this.tmpColTop);
+      }
 
       // Inner bevel ring
       const i0x = (cell.center.x * (1 - innerInset) + v0.x * innerInset) * innerTopR;
@@ -804,14 +999,15 @@ export class TileMeshSystem {
       const i1y = (cell.center.y * (1 - innerInset) + v1.y * innerInset) * innerTopR;
       const i1z = (cell.center.z * (1 - innerInset) + v1.z * innerInset) * innerTopR;
 
-      // Outer bevel ring
-      const o0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * outerTopR;
-      const o0y = (cell.center.y * (1 - outerInset) + v0.y * outerInset) * outerTopR;
-      const o0z = (cell.center.z * (1 - outerInset) + v0.z * outerInset) * outerTopR;
+      // Outer bevel ring (slightly gentler slope on beach edges)
+      const edgeOuterR = nbIsOcean ? outerTopR - 0.004 : outerTopR;
+      const o0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * edgeOuterR;
+      const o0y = (cell.center.y * (1 - outerInset) + v0.y * outerInset) * edgeOuterR;
+      const o0z = (cell.center.z * (1 - outerInset) + v0.z * outerInset) * edgeOuterR;
 
-      const o1x = (cell.center.x * (1 - outerInset) + v1.x * outerInset) * outerTopR;
-      const o1y = (cell.center.y * (1 - outerInset) + v1.y * outerInset) * outerTopR;
-      const o1z = (cell.center.z * (1 - outerInset) + v1.z * outerInset) * outerTopR;
+      const o1x = (cell.center.x * (1 - outerInset) + v1.x * outerInset) * edgeOuterR;
+      const o1y = (cell.center.y * (1 - outerInset) + v1.y * outerInset) * edgeOuterR;
+      const o1z = (cell.center.z * (1 - outerInset) + v1.z * outerInset) * edgeOuterR;
 
       // Base skirt ring
       const b0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * baseR;
@@ -831,36 +1027,37 @@ export class TileMeshSystem {
         this.tmpColApex, this.tmpColTop, this.tmpColTop
       );
 
-      // 2. Bevel quad (inner -> outer)
+      // 2. Bevel quad (inner -> outer, warm beach sand on ocean-facing rims)
       vIdx = this.writeTri(
         vIdx,
         i0x, i0y, i0z,
         o0x, o0y, o0z,
         o1x, o1y, o1z,
-        this.tmpColTop, this.tmpColTop, this.tmpColTop
+        this.tmpColTop, this.tmpColEdge, this.tmpColEdge
       );
       vIdx = this.writeTri(
         vIdx,
         i0x, i0y, i0z,
         o1x, o1y, o1z,
         i1x, i1y, i1z,
-        this.tmpColTop, this.tmpColTop, this.tmpColTop
+        this.tmpColTop, this.tmpColEdge, this.tmpColTop
       );
 
       // 3. Side skirt quad (outer -> base)
+      const sideCol = nbIsOcean ? this.tmpColEdge : this.tmpColSide;
       vIdx = this.writeTri(
         vIdx,
         o0x, o0y, o0z,
         b0x, b0y, b0z,
         b1x, b1y, b1z,
-        this.tmpColSide, this.tmpColSide, this.tmpColSide
+        sideCol, this.tmpColSide, this.tmpColSide
       );
       vIdx = this.writeTri(
         vIdx,
         o0x, o0y, o0z,
         b1x, b1y, b1z,
         o1x, o1y, o1z,
-        this.tmpColSide, this.tmpColSide, this.tmpColSide
+        sideCol, this.tmpColSide, sideCol
       );
     }
   }
@@ -880,12 +1077,34 @@ export class TileMeshSystem {
     const cy = cell.center.y * r;
     const cz = cell.center.z * r;
 
+    // Precompute per-edge shore flags so corner vertices share continuous values across radial spokes
+    const edgeShore: number[] = new Array(n);
+    let shoreEdgeCount = 0;
+    for (let e = 0; e < n; e++) {
+      const nbId = range.edgeNeighbors[e];
+      const nbState = this.tileStates[nbId];
+      const s = isOcean && nbState && nbState.biome !== 'ocean' ? 1.0 : 0.0;
+      edgeShore[e] = s;
+      shoreEdgeCount += s;
+    }
+
+    const cornerShore: number[] = new Array(n);
+    for (let e = 0; e < n; e++) {
+      const prevEdge = edgeShore[(e - 1 + n) % n];
+      const currEdge = edgeShore[e];
+      // 1.0 if both incident edges border land, 0.68 if one borders land, 0.0 if open ocean
+      cornerShore[e] =
+        prevEdge > 0.5 && currEdge > 0.5
+          ? 1.0
+          : prevEdge > 0.5 || currEdge > 0.5
+            ? 0.68
+            : 0.0;
+    }
+    const centerShore = (shoreEdgeCount / n) * 0.28;
+
     for (let e = 0; e < n; e++) {
       const v0 = cell.vertices[e];
       const v1 = cell.vertices[(e + 1) % n];
-      const nbId = range.edgeNeighbors[e];
-      const nbState = this.tileStates[nbId];
-      const isShoreEdge = isOcean && nbState && nbState.biome !== 'ocean' ? 1.0 : 0.0;
 
       // Slight radial overlap (1.006) prevents hairline cracks between adjacent ocean tiles
       const p0x = v0.x * r * 1.006;
@@ -901,9 +1120,9 @@ export class TileMeshSystem {
       this.waterPos[p + 3] = p0x; this.waterPos[p + 4] = p0y; this.waterPos[p + 5] = p0z;
       this.waterPos[p + 6] = p1x; this.waterPos[p + 7] = p1y; this.waterPos[p + 8] = p1z;
 
-      this.waterShore[vIdx] = 0.0;
-      this.waterShore[vIdx + 1] = isShoreEdge;
-      this.waterShore[vIdx + 2] = isShoreEdge;
+      this.waterShore[vIdx] = centerShore;
+      this.waterShore[vIdx + 1] = cornerShore[e];
+      this.waterShore[vIdx + 2] = cornerShore[(e + 1) % n];
 
       this.waterDeep[vIdx] = deepFactor;
       this.waterDeep[vIdx + 1] = deepFactor;
@@ -922,6 +1141,8 @@ export class TileMeshSystem {
     this.leyMat.dispose();
     this.ghostMesh.geometry.dispose();
     this.ghostMat.dispose();
+    this.inspectMesh.geometry.dispose();
+    this.inspectMat.dispose();
     this.wishMesh.geometry.dispose();
     (this.wishMesh.material as THREE.Material).dispose();
   }

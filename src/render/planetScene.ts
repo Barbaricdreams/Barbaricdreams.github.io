@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { PLANET_GRID, mulberry32 } from '../math/geodesic';
 import type {
   BiomeType,
+  CosmeticThemeId,
   PlanetEvent,
   PlanetSnapshot,
+  SynergyLink,
   WeatherMode,
 } from '../sim/types';
 import { AgentSystem } from './agents';
@@ -12,10 +14,16 @@ import {
   createAtmosphereMaterial,
   createAuroraGeometry,
   createAuroraMaterial,
+  createStarfieldMaterial,
+  createSunCoronaMaterial,
   type AtmosphereUniforms,
   type AuroraUniforms,
+  type StarfieldUniforms,
+  type SunCoronaUniforms,
 } from './shaders/atmosphereShader';
+import { getCosmeticTheme } from './themes';
 import { PLANET_RADIUS, TileMeshSystem, getTileSurfaceHeight } from './tileMeshes';
+import { VfxSystem } from './vfx';
 
 export type TimePreset = 'auto' | 'day' | 'sunset' | 'night';
 
@@ -27,6 +35,7 @@ export interface ScreenPoint {
 
 export interface PlanetSceneCallbacks {
   onTileTap?: (tileId: number | null) => void;
+  onPlacedTileTap?: (tileId: number) => void;
   onTileHover?: (tileId: number | null) => void;
   onRainOverTile?: (tileId: number) => void;
   onCameraMove?: () => void;
@@ -57,9 +66,13 @@ export class PlanetScene {
   private readonly tileMeshes: TileMeshSystem;
   private readonly propBuilder: PropBuilder;
   private readonly agentSystem: AgentSystem;
+  private readonly vfxSystem: VfxSystem;
 
   private readonly atmosphereUniforms: AtmosphereUniforms;
   private readonly auroraUniforms: AuroraUniforms;
+  private readonly sunCoronaUniforms: SunCoronaUniforms;
+  private readonly starfieldUniforms: StarfieldUniforms;
+
   private readonly atmosphereMesh: THREE.Mesh;
   private readonly auroraMesh: THREE.Mesh;
   private readonly starfield: THREE.Points;
@@ -68,6 +81,7 @@ export class PlanetScene {
   private readonly moonLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunMesh: THREE.Mesh;
+  private readonly sunCoronaMesh: THREE.Mesh;
   private readonly moonMesh: THREE.Mesh;
 
   private readonly raycaster = new THREE.Raycaster();
@@ -76,6 +90,8 @@ export class PlanetScene {
   // Camera & trackball state
   private cameraDist: number;
   private targetCameraDist: number;
+  private cameraPunchOffset = 0;
+  private cameraPunchVel = 0;
   private readonly angularVel = new THREE.Vector2(0, 0); // yaw, pitch rad/s
   private focusTargetQuat: THREE.Quaternion | null = null;
   private autoRotate = false;
@@ -86,11 +102,12 @@ export class PlanetScene {
   private wasPinching = false;
   private prevPinchDist = 0;
 
-  // Day/Night & Weather state
+  // Day/Night, Weather & Theme state
   private timeOfDay = 10.5; // 0..24 solar hours
   private autoTime = true;
   private timePreset: TimePreset = 'auto';
   private weatherMode: WeatherMode = 'auto';
+  private currentTheme: CosmeticThemeId = 'classic';
   private auroraWonderUnlocked = false;
   private observatoryAuroraBoost = 0;
   private lastSnapshot: PlanetSnapshot | null = null;
@@ -119,18 +136,21 @@ export class PlanetScene {
     const width = Math.max(container.clientWidth, 1);
     const height = Math.max(container.clientHeight, 1);
     const aspect = width / height;
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
 
-    // 1. Renderer — OLED #000000, pixelRatio capped at 2 for iPhone 14 Pro Max 60fps
+    // 1. Renderer — OLED #000000, pixelRatio capped at 2, mobile-tuned PCFSoftShadowMap
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       alpha: false,
       powerPreference: 'high-performance',
     });
     this.renderer.setClearColor(0x000000, 1);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.08;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -142,32 +162,50 @@ export class PlanetScene {
     this.scene.background = new THREE.Color(0x000000);
 
     this.camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 140);
-    // Scale default distance for narrow portrait aspects (e.g. 430x932) so planet + atmosphere fit cleanly
     this.cameraDist = this.computeDefaultCameraDist(aspect);
     this.targetCameraDist = this.cameraDist;
     this.camera.position.set(0, 0, this.cameraDist);
     this.camera.lookAt(0, 0, 0);
 
-    // 3. OLED Starfield (1 draw call)
-    this.starfield = this.createStarfield();
+    // 3. OLED Twinkling Starfield Shader (1 draw call)
+    const star = this.createStarfield(pixelRatio);
+    this.starfield = star.points;
+    this.starfieldUniforms = star.uniforms;
     this.scene.add(this.starfield);
 
-    // 4. Lighting + Orbital Sun & Moon (2 draw calls)
+    // 4. Lighting + Orbital Sun (with Corona billboard) & Moon (3 draw calls)
     this.hemiLight = new THREE.HemisphereLight('#b5dcff', '#2b2540', 0.85);
     this.scene.add(this.hemiLight);
 
     this.sunLight = new THREE.DirectionalLight('#fff2d6', 2.2);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.camera.near = 6.0;
+    this.sunLight.shadow.camera.far = 22.0;
+    const shadowBound = 2.35;
+    this.sunLight.shadow.camera.left = -shadowBound;
+    this.sunLight.shadow.camera.right = shadowBound;
+    this.sunLight.shadow.camera.top = shadowBound;
+    this.sunLight.shadow.camera.bottom = -shadowBound;
+    this.sunLight.shadow.bias = -0.0008;
+    this.sunLight.shadow.normalBias = 0.024;
     this.scene.add(this.sunLight);
 
     this.moonLight = new THREE.DirectionalLight('#8bb5ff', 0.55);
     this.scene.add(this.moonLight);
 
     const sunGeo = new THREE.IcosahedronGeometry(0.4, 2);
-    const sunMat = new THREE.MeshBasicMaterial({ color: '#ffe8a8' });
+    const sunMat = new THREE.MeshBasicMaterial({ color: '#fff3c4' });
     this.sunMesh = new THREE.Mesh(sunGeo, sunMat);
     this.scene.add(this.sunMesh);
 
-    const moonGeo = new THREE.IcosahedronGeometry(0.18, 2);
+    const coronaGeo = new THREE.PlaneGeometry(3.2, 3.2);
+    const corona = createSunCoronaMaterial();
+    this.sunCoronaUniforms = corona.uniforms;
+    this.sunCoronaMesh = new THREE.Mesh(coronaGeo, corona.material);
+    this.scene.add(this.sunCoronaMesh);
+
+    const moonGeo = new THREE.IcosahedronGeometry(0.2, 2);
     const moonMat = new THREE.MeshStandardMaterial({
       color: '#dce8ff',
       emissive: '#6e8ec9',
@@ -180,7 +218,6 @@ export class PlanetScene {
 
     // 5. Planet Pivot + Subsystems
     this.planetPivot.name = 'PlanetPivot';
-    // Gentle initial tilt so the north pole and equator are both visible
     this.planetPivot.quaternion.setFromEuler(new THREE.Euler(0.32, -0.45, 0.08));
     this.scene.add(this.planetPivot);
 
@@ -194,6 +231,10 @@ export class PlanetScene {
       this.callbacks.onRainOverTile?.(tileId);
     });
     this.planetPivot.add(this.agentSystem.group);
+
+    this.vfxSystem = new VfxSystem();
+    this.planetPivot.add(this.vfxSystem.planetGroup);
+    this.scene.add(this.vfxSystem.spaceGroup);
 
     // 6. Atmosphere Rim Glow + Polar Aurora Borealis (2 draw calls)
     const atmoGeo = new THREE.SphereGeometry(PLANET_RADIUS * 1.16, 36, 24);
@@ -214,11 +255,17 @@ export class PlanetScene {
     this.loop(this.lastFrameTime);
   }
 
-  private createStarfield(): THREE.Points {
-    const count = 900;
+  private createStarfield(pixelRatio: number): {
+    points: THREE.Points;
+    uniforms: StarfieldUniforms;
+  } {
+    const count = 1050;
     const rng = mulberry32(202604);
     const positions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
+    const speeds = new Float32Array(count);
     const c = new THREE.Color();
 
     for (let i = 0; i < count; i++) {
@@ -232,40 +279,47 @@ export class PlanetScene {
       positions[i * 3 + 1] = r * Math.cos(phi);
       positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
 
+      // Subtle nebula & stellar spectral color tints
       const tintRoll = rng();
       if (tintRoll < 0.2) c.set('#bfd8ff');
-      else if (tintRoll < 0.36) c.set('#ffe5bc');
+      else if (tintRoll < 0.34) c.set('#ffe5bc');
+      else if (tintRoll < 0.44) c.set('#e2c9ff');
+      else if (tintRoll < 0.52) c.set('#c4fff2');
       else c.set('#ffffff');
 
-      const brightness = 0.45 + rng() * 0.55;
+      const brightness = 0.5 + rng() * 0.5;
       colors[i * 3] = c.r * brightness;
       colors[i * 3 + 1] = c.g * brightness;
       colors[i * 3 + 2] = c.b * brightness;
+
+      sizes[i] = 1.6 + Math.pow(rng(), 2.2) * 3.8;
+      phases[i] = rng() * Math.PI * 2;
+      speeds[i] = 1.1 + rng() * 2.8;
     }
 
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aTwinkleSpeed', new THREE.BufferAttribute(speeds, 1));
 
-    const mat = new THREE.PointsMaterial({
-      size: 0.14,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.92,
-      sizeAttenuation: true,
-      depthWrite: false,
-    });
-
-    return new THREE.Points(geo, mat);
+    const { material, uniforms } = createStarfieldMaterial(pixelRatio);
+    return { points: new THREE.Points(geo, material), uniforms };
   }
 
   // --- Public API ---
 
   public syncSnapshot(snapshot: PlanetSnapshot): void {
     this.lastSnapshot = snapshot;
+
+    if (snapshot.selectedTheme && snapshot.selectedTheme !== this.currentTheme) {
+      this.setCosmeticTheme(snapshot.selectedTheme);
+    }
+
     this.tileMeshes.syncTiles(snapshot.tiles, snapshot.wishes);
-    this.propBuilder.syncWorld(snapshot.tiles, snapshot.wishes ? snapshot.wonders : []);
-    this.agentSystem.syncWorld(snapshot.tiles, snapshot.wonders);
+    this.propBuilder.syncWorld(snapshot.tiles, snapshot.wonders);
+    this.agentSystem.syncWorld(snapshot.tiles, snapshot.wonders, snapshot.blessings);
 
     this.auroraWonderUnlocked = snapshot.wonders.some(
       (w) => w.id === 'polar_aurora' && w.unlocked
@@ -285,17 +339,76 @@ export class PlanetScene {
     // Automatically trigger visual feedback for newly arrived PlanetEvents
     if (snapshot.lastEvent && snapshot.lastEvent !== this.lastHandledEvent) {
       this.lastHandledEvent = snapshot.lastEvent;
-      if (snapshot.lastEvent.type === 'tile_placed') {
-        const evolvedIds = snapshot.lastEvent.evolutions.map((e) => e.tileId);
-        this.tileMeshes.triggerPlacementBounce(snapshot.lastEvent.tileId, evolvedIds);
-      } else if (snapshot.lastEvent.type === 'wish_completed') {
-        this.agentSystem.triggerWishCelebration(snapshot.lastEvent.wish.tileId);
+      const ev = snapshot.lastEvent;
+
+      if (ev.type === 'tile_placed') {
+        const evolvedIds = ev.evolutions.map((e) => e.tileId);
+        this.tileMeshes.triggerPlacementBounce(ev.tileId, evolvedIds);
+        this.vfxSystem.spawnPlacementBurst(
+          ev.tileId,
+          ev.biome,
+          evolvedIds.length > 0,
+          snapshot.tiles
+        );
+        if (evolvedIds.length > 0) {
+          this.triggerCameraPunch(0.28);
+        }
+      } else if (ev.type === 'wish_completed') {
+        this.agentSystem.triggerWishCelebration(ev.wish.tileId);
+        this.vfxSystem.spawnShockwave(ev.wish.tileId, '#ffd84d', 4.6, 0.9, snapshot.tiles);
+        this.triggerCameraPunch(0.22);
+      } else if (ev.type === 'era_up') {
+        this.triggerCameraPunch(0.36);
+      } else if (ev.type === 'raincaller_used') {
+        this.triggerRaincallerEffect(ev.tileId);
+      } else if (ev.type === 'theme_changed') {
+        this.setCosmeticTheme(ev.theme);
       }
     }
   }
 
   public setPreview(tileId: number | null, biome: BiomeType | null, valid = true): void {
     this.tileMeshes.setPreview(tileId, biome, valid);
+    if (tileId === null) {
+      this.vfxSystem.setSynergyLinks([], null);
+    }
+  }
+
+  public setSynergyLinks(links: readonly SynergyLink[]): void {
+    this.vfxSystem.setSynergyLinks(links, this.lastSnapshot?.tiles ?? null);
+  }
+
+  public triggerRaincallerEffect(tileId: number): void {
+    this.agentSystem.triggerRaincallerStorm(tileId);
+    this.vfxSystem.spawnRaincallerStrike(tileId, this.lastSnapshot?.tiles ?? null);
+    this.tileMeshes.triggerPlacementBounce(tileId);
+    this.triggerCameraPunch(0.24);
+  }
+
+  public triggerCameraPunch(strength = 0.25): void {
+    this.cameraPunchVel = Math.max(this.cameraPunchVel, strength * 5.2);
+  }
+
+  public setCosmeticTheme(theme: CosmeticThemeId): void {
+    this.currentTheme = theme;
+    const palette = getCosmeticTheme(theme);
+    this.tileMeshes.setCosmeticTheme(theme);
+    this.propBuilder.setCosmeticTheme(theme);
+    this.atmosphereUniforms.uDayColor.value.set(palette.atmoDay);
+    this.atmosphereUniforms.uSunsetColor.value.set(palette.atmoSunset);
+    this.atmosphereUniforms.uNightColor.value.set(palette.atmoNight);
+  }
+
+  public setInspectedTile(tileId: number | null): void {
+    this.tileMeshes.setInspectedTile(tileId);
+  }
+
+  /**
+   * Renders a fresh frame synchronously before capturing so the exported PNG is never blank.
+   */
+  public capturePostcardDataUrl(): string {
+    this.renderer.render(this.scene, this.camera);
+    return this.renderer.domElement.toDataURL('image/png');
   }
 
   public projectTileToScreen(tileId: number): ScreenPoint | null {
@@ -408,10 +521,12 @@ export class PlanetScene {
     if (this.disposed) return;
     const width = Math.max(this.container.clientWidth, 1);
     const height = Math.max(this.container.clientHeight, 1);
+    const pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setPixelRatio(pixelRatio);
     this.renderer.setSize(width, height);
+    this.starfieldUniforms.uPixelRatio.value = pixelRatio;
   }
 
   public getDrawCalls(): number {
@@ -426,6 +541,7 @@ export class PlanetScene {
     this.tileMeshes.dispose();
     this.propBuilder.dispose();
     this.agentSystem.dispose();
+    this.vfxSystem.dispose();
 
     this.atmosphereMesh.geometry.dispose();
     (this.atmosphereMesh.material as THREE.Material).dispose();
@@ -435,6 +551,8 @@ export class PlanetScene {
     (this.starfield.material as THREE.Material).dispose();
     this.sunMesh.geometry.dispose();
     (this.sunMesh.material as THREE.Material).dispose();
+    this.sunCoronaMesh.geometry.dispose();
+    (this.sunCoronaMesh.material as THREE.Material).dispose();
     this.moonMesh.geometry.dispose();
     (this.moonMesh.material as THREE.Material).dispose();
 
@@ -473,7 +591,6 @@ export class PlanetScene {
   private readonly onPointerMove = (e: PointerEvent): void => {
     const active = this.pointers.get(e.pointerId);
     if (!active) {
-      // Desktop hover raycast
       if (e.pointerType === 'mouse' && this.callbacks.onTileHover) {
         const hitTile = this.raycastTile(e.clientX, e.clientY);
         this.callbacks.onTileHover(hitTile);
@@ -529,6 +646,9 @@ export class PlanetScene {
     ) {
       const tileId = this.raycastTile(e.clientX, e.clientY);
       this.callbacks.onTileTap?.(tileId);
+      if (tileId !== null && this.lastSnapshot?.tiles[tileId]?.biome) {
+        this.callbacks.onPlacedTileTap?.(tileId);
+      }
     }
 
     if (this.pointers.size === 0) {
@@ -613,11 +733,9 @@ export class PlanetScene {
 
   private updateCelestials(dt: number): number {
     if (this.autoTime) {
-      // Gentle orbital cycle: ~1.1 solar hours per minute (full day-night in ~21 minutes, subtle and cozy)
       this.timeOfDay = (this.timeOfDay + dt * 0.065) % 24;
     }
 
-    // Map 12:00 noon -> sun in front-upper-right toward camera (+Z), 0:00 midnight -> sun behind planet (-Z)
     const sunAngle = ((this.timeOfDay - 12) / 24) * Math.PI * 2;
     const sunX = Math.sin(sunAngle) * 0.85 + 0.28;
     const sunY = Math.cos(sunAngle) * 0.42 + 0.22;
@@ -627,17 +745,17 @@ export class PlanetScene {
 
     this.sunLight.position.copy(this.sunDir).multiplyScalar(14);
     this.sunMesh.position.copy(this.sunDir).multiplyScalar(13.5);
+    this.sunCoronaMesh.position.copy(this.sunMesh.position);
+    this.sunCoronaMesh.quaternion.copy(this.camera.quaternion);
 
     this.moonLight.position.copy(this.moonDir).multiplyScalar(10);
     this.moonMesh.position.copy(this.moonDir).multiplyScalar(5.2);
 
-    // Day/night factor relative to camera-facing hemisphere (+Z)
-    const facingSun = this.sunDir.z; // +1 at noon, -1 at midnight
+    const facingSun = this.sunDir.z;
     const dayFactor = THREE.MathUtils.smoothstep(facingSun, -0.35, 0.35);
     const nightFactor = 1.0 - dayFactor;
     const sunsetFactor = Math.exp(-Math.pow((facingSun - 0.02) * 3.8, 2));
 
-    // Warm golden sunset light tint
     const sunCol = new THREE.Color('#fff5e0').lerp(new THREE.Color('#ff9659'), sunsetFactor * 0.82);
     this.sunLight.color.copy(sunCol);
     this.sunLight.intensity = 0.55 + dayFactor * 1.85 + sunsetFactor * 0.35;
@@ -648,6 +766,10 @@ export class PlanetScene {
     this.hemiLight.groundColor.set('#2b263d').lerp(new THREE.Color('#141a2e'), nightFactor * 0.6);
 
     // Sync shader uniforms
+    this.sunCoronaUniforms.uTime.value = this.elapsed;
+    this.sunCoronaUniforms.uHaloColor.value.copy(sunCol).lerp(new THREE.Color('#ff8c38'), 0.45);
+    this.starfieldUniforms.uTime.value = this.elapsed;
+
     this.tileMeshes.waterUniforms.uTime.value = this.elapsed;
     this.tileMeshes.waterUniforms.uSunDir.value.copy(this.sunDir);
     this.tileMeshes.waterUniforms.uMoonDir.value.copy(this.moonDir);
@@ -681,15 +803,25 @@ export class PlanetScene {
     this.lastFrameTime = now;
     this.elapsed += dt;
 
-    // Smooth camera zoom
+    // Smooth camera zoom + micro camera punch spring
     if (Math.abs(this.cameraDist - this.targetCameraDist) > 0.001) {
       this.cameraDist = THREE.MathUtils.lerp(
         this.cameraDist,
         this.targetCameraDist,
         Math.min(1, dt * 10)
       );
-      this.camera.position.z = this.cameraDist;
     }
+
+    if (Math.abs(this.cameraPunchOffset) > 0.0005 || Math.abs(this.cameraPunchVel) > 0.001) {
+      const acc = -72 * this.cameraPunchOffset - 12 * this.cameraPunchVel;
+      this.cameraPunchVel += acc * dt;
+      this.cameraPunchOffset += this.cameraPunchVel * dt;
+      if (Math.abs(this.cameraPunchOffset) < 0.0005 && Math.abs(this.cameraPunchVel) < 0.001) {
+        this.cameraPunchOffset = 0;
+        this.cameraPunchVel = 0;
+      }
+    }
+    this.camera.position.z = Math.max(MIN_CAMERA_DIST * 0.85, this.cameraDist - this.cameraPunchOffset);
 
     // Trackball inertia / focus slerp / gentle turntable
     if (this.focusTargetQuat) {
@@ -716,6 +848,7 @@ export class PlanetScene {
     this.tileMeshes.update(dt, this.elapsed);
     this.propBuilder.update(dt, this.elapsed, nightFactor);
     this.agentSystem.update(dt, this.elapsed, nightFactor);
+    this.vfxSystem.update(dt, this.elapsed);
 
     this.renderer.render(this.scene, this.camera);
   };

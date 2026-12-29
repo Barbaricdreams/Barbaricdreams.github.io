@@ -1,10 +1,20 @@
+import { ARCHETYPES, getArchetypeMeta, getDailyDateKey } from '../sim/archetypes';
 import {
   ALL_BIOMES,
   type BiomeType,
+  type BlessingId,
+  type CodexProgress,
+  type CosmeticThemeId,
+  type EraInfo,
+  type EvolutionRecipe,
   type GameMode,
   type PlacementPreview,
+  type PlanetArchetype,
+  type PlanetBlessing,
   type PlanetSnapshot,
   type SavedPlanet,
+  type ThemeUnlockInfo,
+  type TileInspection,
   type WeatherMode,
 } from '../sim/types';
 
@@ -13,6 +23,8 @@ export interface ScreenPosition {
   y: number;
   visible: boolean;
 }
+
+export type FloatingPopupVariant = 'score' | 'evolution' | 'flow' | 'wish' | 'rain';
 
 export interface HudCallbacks {
   onSelectHand: (index: number) => void;
@@ -33,9 +45,19 @@ export interface HudCallbacks {
   onLoadFromGallery: (planetId: string) => void;
   onDeleteFromGallery: (planetId: string) => void;
   onGetGallery: () => readonly SavedPlanet[];
-  onNewPlanet: () => void;
+  onNewPlanet: (archetype?: PlanetArchetype, mode?: GameMode) => void;
+  onContinueVoyage: () => void;
+  onChooseBlessing: (id: BlessingId) => void;
+  onToggleRaincaller: () => void;
+  onCloseInspector: () => void;
+  onGetEvolutionRecipes: () => readonly EvolutionRecipe[];
+  onGetThemeUnlocks: () => readonly ThemeUnlockInfo[];
+  onSelectTheme: (theme: CosmeticThemeId) => boolean;
+  onExportPostcard: () => void;
   onUiClick?: () => void;
 }
+
+const TUTORIAL_STORAGE_KEY = 'orbita_tutorial_done_v2';
 
 const BIOME_META: Record<BiomeType, { label: string; color: string }> = {
   ocean: { label: 'Ocean', color: '#38bdf8' },
@@ -46,6 +68,15 @@ const BIOME_META: Record<BiomeType, { label: string; color: string }> = {
   village: { label: 'Village', color: '#f28482' },
   windmill: { label: 'Windmill', color: '#f5c469' },
   observatory: { label: 'Observatory', color: '#b892ff' },
+  volcano: { label: 'Volcano', color: '#fb7185' },
+  sanctuary: { label: 'Sanctuary', color: '#2dd4bf' },
+};
+
+const THEME_SWATCHES: Record<CosmeticThemeId, readonly [string, string, string]> = {
+  classic: ['#38bdf8', '#52b788', '#f5c469'],
+  sakura: ['#60a5fa', '#f9a8d4', '#fde68a'],
+  autumn: ['#38bdf8', '#ea580c', '#facc15'],
+  biolume: ['#06b6d4', '#2dd4bf', '#c084fc'],
 };
 
 function getBiomeIconSvg(biome: BiomeType | 'eraser'): string {
@@ -114,6 +145,24 @@ function getBiomeIconSvg(biome: BiomeType | 'eraser'): string {
         <circle cx="9.5" cy="9.5" r="1.4" fill="#fef3c7"/>
         <circle cx="24" cy="13" r="1.1" fill="#e0c3fc"/>
       </svg>`;
+    case 'volcano':
+      return `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <circle cx="16" cy="16" r="13" fill="#2b1720"/>
+        <polygon points="12.5,11 19.5,11 26,25 6,25" fill="#573d47"/>
+        <path d="M12.5 11h7l-1.3 4.2-2.2-1.8-2.2 2.4L12.5 11z" fill="#fb7185"/>
+        <ellipse cx="16" cy="11" rx="3.5" ry="1.4" fill="#fde047"/>
+        <circle cx="13.5" cy="7.5" r="1.2" fill="#fb923c"/>
+        <circle cx="18.8" cy="6.6" r="1.4" fill="#fde047"/>
+        <circle cx="16" cy="5.2" r="1" fill="#fb7185"/>
+      </svg>`;
+    case 'sanctuary':
+      return `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <circle cx="16" cy="16" r="13" fill="#12313b"/>
+        <ellipse cx="16" cy="13" rx="8.5" ry="3.2" stroke="#5eead4" stroke-width="1.6" opacity="0.85"/>
+        <polygon points="16,5 21,15 16,25 11,15" fill="#2dd4bf"/>
+        <polygon points="16,5 19,15 16,25" fill="#99f6e4" opacity="0.65"/>
+        <circle cx="16" cy="15" r="2.2" fill="#fef9c3"/>
+      </svg>`;
     case 'eraser':
       return `<svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
         <circle cx="16" cy="16" r="13" fill="#3a232a"/>
@@ -128,6 +177,7 @@ const ICONS = {
   moon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>`,
   audioOn: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>`,
   audioOff: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`,
+  codex: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>`,
   gallery: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><ellipse cx="12" cy="12" rx="10" ry="4.5" transform="rotate(-24 12 12)"/></svg>`,
   settings: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>`,
   undo: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`,
@@ -141,8 +191,13 @@ const WEATHER_LABELS: Record<WeatherMode, string> = {
   aurora: 'Aurora',
 };
 
+const TUTORIAL_STEPS: readonly string[] = [
+  'Spin the globe & tap any empty tile to preview 3D Synergy Arcs.',
+  'Watch the glowing arcs connect neighbors — tap Place Tile to build!',
+  'Tap any placed tile to inspect evolution hints, or charge Raincaller!',
+];
+
 function attachDialogLightDismissFallback(dialog: HTMLDialogElement): void {
-  // Progressive enhancement fallback for browsers without native <dialog closedby="any"> (e.g., Safari)
   if ('closedBy' in HTMLDialogElement.prototype) return;
   let pressedOutside = false;
   const isOutside = (e: PointerEvent): boolean => {
@@ -168,30 +223,61 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function loadTutorialDone(): boolean {
+  try {
+    return window.localStorage.getItem(TUTORIAL_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function saveTutorialDone(): void {
+  try {
+    window.localStorage.setItem(TUTORIAL_STORAGE_KEY, '1');
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export class HudController {
   private readonly root: HTMLElement;
   private readonly callbacks: HudCallbacks;
 
+  // Title overlay
+  private titleOverlayEl!: HTMLElement;
+  private selectedArchetype: PlanetArchetype = 'archipelago';
+  private titleOpen = false;
+
   // Top bar elements
   private harmonyFillEl!: SVGCircleElement;
   private harmonyValueEl!: HTMLElement;
+  private eraBadgeEl!: HTMLElement;
   private scoreValueEl!: HTMLElement;
   private deckLabelEl!: HTMLElement;
   private deckValueEl!: HTMLElement;
   private modeBtn!: HTMLButtonElement;
   private timeBtn!: HTMLButtonElement;
   private audioBtn!: HTMLButtonElement;
+  private codexBadgeEl!: HTMLElement;
   private wishStripEl!: HTMLElement;
+  private blessingStripEl!: HTMLElement;
+  private raincallerBannerEl!: HTMLElement;
   private toastEl!: HTMLElement;
 
-  // Preview badge elements
+  // Floating layers
+  private popupsLayerEl!: HTMLElement;
   private previewBadgeEl!: HTMLElement;
   private previewVisible = false;
+  private inspectorCardEl!: HTMLElement;
+  private tutorialPillEl!: HTMLElement;
+  private tutorialStep = 0; // 0, 1, 2; 3 = done
 
   // Bottom dock
   private dockPanelEl!: HTMLElement;
 
   // Modals
+  private draftDialog!: HTMLDialogElement;
+  private codexDialog!: HTMLDialogElement;
   private postcardDialog!: HTMLDialogElement;
   private galleryDialog!: HTMLDialogElement;
   private settingsDialog!: HTMLDialogElement;
@@ -199,6 +285,7 @@ export class HudController {
   private lastSnapshot: PlanetSnapshot | null = null;
   private muted = false;
   private quickPlace = false;
+  private raincallerTargeting = false;
   private currentWeather: WeatherMode = 'auto';
   private currentTimeLabel = 'Auto';
   private currentTimeHour = 10.5;
@@ -208,6 +295,7 @@ export class HudController {
     this.callbacks = callbacks;
     this.muted = initialMuted;
     this.quickPlace = initialQuickPlace;
+    this.tutorialStep = loadTutorialDone() ? 3 : 0;
 
     this.root = document.createElement('div');
     this.root.className = 'orbita-hud';
@@ -217,21 +305,24 @@ export class HudController {
   }
 
   private buildDom(): void {
-    const circumference = 2 * Math.PI * 15;
+    const circumference = 2 * Math.PI * 14.5;
 
     this.root.innerHTML = `
+      <section class="title-overlay" data-ref="title-overlay" aria-label="ORBITA Title Screen"></section>
+
       <div class="hud-top-stack">
         <header class="hud-top-bar glass-surface hud-interactive" aria-label="Planet status">
           <div class="hud-metrics">
             <button type="button" class="harmony-ring-btn" data-action="open-postcard" aria-label="Open Planet Postcard">
-              <svg class="harmony-ring-svg" viewBox="0 0 38 38" aria-hidden="true">
-                <circle class="harmony-ring-track" cx="19" cy="19" r="15"></circle>
-                <circle class="harmony-ring-fill" cx="19" cy="19" r="15"
+              <svg class="harmony-ring-svg" viewBox="0 0 36 36" aria-hidden="true">
+                <circle class="harmony-ring-track" cx="18" cy="18" r="14.5"></circle>
+                <circle class="harmony-ring-fill" cx="18" cy="18" r="14.5"
                   stroke-dasharray="${circumference.toFixed(2)}"
                   stroke-dashoffset="${circumference.toFixed(2)}"></circle>
               </svg>
               <span class="harmony-ring-value">0%</span>
             </button>
+            <span class="hud-era-badge" data-ref="era-badge" title="Current Era">Era I</span>
             <div class="hud-stat">
               <span class="hud-stat-label">Score</span>
               <span class="hud-stat-value" data-ref="score">0</span>
@@ -246,51 +337,87 @@ export class HudController {
             <button type="button" class="mode-pill-btn" data-action="toggle-mode" aria-label="Switch game mode">Voyage</button>
             <button type="button" class="icon-btn" data-action="cycle-time" aria-label="Cycle time of day" title="Time: Auto">${ICONS.sun}</button>
             <button type="button" class="icon-btn" data-action="toggle-audio" aria-label="Toggle sound">${this.muted ? ICONS.audioOff : ICONS.audioOn}</button>
+            <button type="button" class="icon-btn" data-action="open-codex" aria-label="Open Evolution Codex" title="Evolution Codex">
+              ${ICONS.codex}
+              <span class="icon-btn-badge" data-ref="codex-badge">0</span>
+            </button>
             <button type="button" class="icon-btn" data-action="open-gallery" aria-label="Open Solar System Gallery" title="Solar System Gallery">${ICONS.gallery}</button>
-            <button type="button" class="icon-btn" data-action="open-settings" aria-label="Open Settings and Guide" title="Settings & Guide">${ICONS.settings}</button>
+            <button type="button" class="icon-btn" data-action="open-settings" aria-label="Open Settings and Themes" title="Settings & Themes">${ICONS.settings}</button>
           </div>
         </header>
 
         <div class="wish-strip hud-interactive" data-ref="wish-strip" aria-label="World Wishes"></div>
+        <div class="blessing-chip-strip hud-interactive" data-ref="blessing-strip" aria-label="Active Planet Blessings"></div>
+        <div class="raincaller-banner hud-interactive" data-ref="raincaller-banner" role="status">
+          <span>⛈️ Tap any tile to summon Raincaller</span>
+          <button type="button" class="raincaller-cancel-btn" data-action="toggle-raincaller">Cancel</button>
+        </div>
       </div>
 
       <div class="hud-toast" data-ref="toast" role="status" aria-live="polite"></div>
-
+      <div class="floating-popups-layer" data-ref="popups-layer" aria-hidden="true"></div>
       <div class="preview-badge" data-ref="preview-badge" aria-live="polite"></div>
+
+      <aside class="inspector-card glass-surface" data-ref="inspector-card" aria-label="Tile Inspector"></aside>
+      <div class="tutorial-pill hud-interactive" data-ref="tutorial-pill" role="status"></div>
 
       <div class="hud-bottom-dock">
         <div class="dock-panel glass-surface hud-interactive" data-ref="dock-panel"></div>
       </div>
 
-      <button type="button" class="photo-exit-btn hud-interactive" data-action="exit-photo">Exit Photo</button>
+      <div class="photo-bar hud-interactive">
+        <button type="button" class="photo-action-btn is-primary" data-action="export-postcard">📸 Save Postcard</button>
+        <button type="button" class="photo-action-btn" data-action="exit-photo">Exit Photo</button>
+      </div>
 
+      <dialog class="orbita-dialog" data-ref="draft-dialog" closedby="none" aria-labelledby="draft-title"></dialog>
+      <dialog class="orbita-dialog" data-ref="codex-dialog" closedby="any" aria-labelledby="codex-title"></dialog>
       <dialog class="orbita-dialog" data-ref="postcard-dialog" closedby="any" aria-labelledby="postcard-title"></dialog>
       <dialog class="orbita-dialog" data-ref="gallery-dialog" closedby="any" aria-labelledby="gallery-title"></dialog>
       <dialog class="orbita-dialog" data-ref="settings-dialog" closedby="any" aria-labelledby="settings-title"></dialog>
     `;
 
+    this.titleOverlayEl = this.root.querySelector('[data-ref="title-overlay"]') as HTMLElement;
     this.harmonyFillEl = this.root.querySelector('.harmony-ring-fill') as SVGCircleElement;
     this.harmonyValueEl = this.root.querySelector('.harmony-ring-value') as HTMLElement;
+    this.eraBadgeEl = this.root.querySelector('[data-ref="era-badge"]') as HTMLElement;
     this.scoreValueEl = this.root.querySelector('[data-ref="score"]') as HTMLElement;
     this.deckLabelEl = this.root.querySelector('[data-ref="deck-label"]') as HTMLElement;
     this.deckValueEl = this.root.querySelector('[data-ref="deck-value"]') as HTMLElement;
     this.modeBtn = this.root.querySelector('[data-action="toggle-mode"]') as HTMLButtonElement;
     this.timeBtn = this.root.querySelector('[data-action="cycle-time"]') as HTMLButtonElement;
     this.audioBtn = this.root.querySelector('[data-action="toggle-audio"]') as HTMLButtonElement;
+    this.codexBadgeEl = this.root.querySelector('[data-ref="codex-badge"]') as HTMLElement;
     this.wishStripEl = this.root.querySelector('[data-ref="wish-strip"]') as HTMLElement;
+    this.blessingStripEl = this.root.querySelector('[data-ref="blessing-strip"]') as HTMLElement;
+    this.raincallerBannerEl = this.root.querySelector('[data-ref="raincaller-banner"]') as HTMLElement;
     this.toastEl = this.root.querySelector('[data-ref="toast"]') as HTMLElement;
+    this.popupsLayerEl = this.root.querySelector('[data-ref="popups-layer"]') as HTMLElement;
     this.previewBadgeEl = this.root.querySelector('[data-ref="preview-badge"]') as HTMLElement;
+    this.inspectorCardEl = this.root.querySelector('[data-ref="inspector-card"]') as HTMLElement;
+    this.tutorialPillEl = this.root.querySelector('[data-ref="tutorial-pill"]') as HTMLElement;
     this.dockPanelEl = this.root.querySelector('[data-ref="dock-panel"]') as HTMLElement;
 
+    this.draftDialog = this.root.querySelector('[data-ref="draft-dialog"]') as HTMLDialogElement;
+    this.codexDialog = this.root.querySelector('[data-ref="codex-dialog"]') as HTMLDialogElement;
     this.postcardDialog = this.root.querySelector('[data-ref="postcard-dialog"]') as HTMLDialogElement;
     this.galleryDialog = this.root.querySelector('[data-ref="gallery-dialog"]') as HTMLDialogElement;
     this.settingsDialog = this.root.querySelector('[data-ref="settings-dialog"]') as HTMLDialogElement;
 
+    // Prevent Esc from dismissing a mandatory Era Blessing Draft while choices remain
+    this.draftDialog.addEventListener('cancel', (e) => {
+      if (this.lastSnapshot?.pendingBlessingDraft?.length) {
+        e.preventDefault();
+      }
+    });
+
+    attachDialogLightDismissFallback(this.codexDialog);
     attachDialogLightDismissFallback(this.postcardDialog);
     attachDialogLightDismissFallback(this.galleryDialog);
     attachDialogLightDismissFallback(this.settingsDialog);
 
     this.bindStaticEvents();
+    this.renderTutorial();
   }
 
   private bindStaticEvents(): void {
@@ -300,6 +427,35 @@ export class HudController {
       const action = target.dataset.action;
 
       switch (action) {
+        case 'title-continue': {
+          this.callbacks.onUiClick?.();
+          this.closeTitleScreen();
+          this.callbacks.onContinueVoyage();
+          break;
+        }
+        case 'title-pick-archetype': {
+          const arch = target.dataset.archetype as PlanetArchetype | undefined;
+          if (arch) {
+            this.callbacks.onUiClick?.();
+            this.selectedArchetype = arch;
+            if (this.lastSnapshot) {
+              this.renderTitleOverlay(this.lastSnapshot, target.dataset.hasSave === '1');
+            }
+          }
+          break;
+        }
+        case 'title-start-voyage': {
+          this.callbacks.onUiClick?.();
+          this.closeTitleScreen();
+          this.callbacks.onNewPlanet(this.selectedArchetype, 'voyage');
+          break;
+        }
+        case 'title-start-zen': {
+          this.callbacks.onUiClick?.();
+          this.closeTitleScreen();
+          this.callbacks.onNewPlanet(this.selectedArchetype, 'sandbox');
+          break;
+        }
         case 'toggle-mode': {
           const nextMode: GameMode = this.lastSnapshot?.mode === 'sandbox' ? 'voyage' : 'sandbox';
           this.callbacks.onUiClick?.();
@@ -316,6 +472,13 @@ export class HudController {
         case 'toggle-audio': {
           this.muted = this.callbacks.onToggleMute();
           this.updateAudioButton();
+          break;
+        }
+        case 'open-codex': {
+          this.callbacks.onUiClick?.();
+          if (this.lastSnapshot) {
+            this.openCodex(this.lastSnapshot.codex, this.callbacks.onGetEvolutionRecipes());
+          }
           break;
         }
         case 'open-postcard': {
@@ -346,6 +509,11 @@ export class HudController {
           this.callbacks.onSwapHold();
           break;
         }
+        case 'toggle-raincaller': {
+          this.callbacks.onUiClick?.();
+          this.callbacks.onToggleRaincaller();
+          break;
+        }
         case 'select-sandbox': {
           const biome = target.dataset.biome;
           this.callbacks.onUiClick?.();
@@ -363,6 +531,24 @@ export class HudController {
         case 'cancel-preview': {
           this.callbacks.onUiClick?.();
           this.callbacks.onCancelPreview();
+          break;
+        }
+        case 'close-inspector': {
+          this.callbacks.onUiClick?.();
+          this.hideInspector();
+          this.callbacks.onCloseInspector();
+          break;
+        }
+        case 'skip-tutorial': {
+          this.callbacks.onUiClick?.();
+          this.tutorialStep = 3;
+          saveTutorialDone();
+          this.renderTutorial();
+          break;
+        }
+        case 'blessing-info': {
+          const msg = target.dataset.desc;
+          if (msg) this.showToast(msg);
           break;
         }
         case 'focus-wish': {
@@ -390,10 +576,14 @@ export class HudController {
           this.setPhotoMode(false);
           break;
         }
+        case 'export-postcard': {
+          this.callbacks.onUiClick?.();
+          this.callbacks.onExportPostcard();
+          break;
+        }
       }
     });
 
-    // Range slider for time scrubber in Zen Sandbox
     this.root.addEventListener('input', (event) => {
       const target = event.target as HTMLInputElement;
       if (target.dataset.action === 'scrub-time') {
@@ -405,6 +595,207 @@ export class HudController {
         this.callbacks.onScrubTime(hour);
       }
     });
+  }
+
+  public isTitleOpen(): boolean {
+    return this.titleOpen;
+  }
+
+  public openTitleScreen(snapshot: PlanetSnapshot, hasActiveSave: boolean): void {
+    this.lastSnapshot = snapshot;
+    this.selectedArchetype = snapshot.archetype ?? 'archipelago';
+    this.titleOpen = true;
+    this.titleOverlayEl.inert = false;
+    this.root.classList.add('is-title-open');
+    this.renderTitleOverlay(snapshot, hasActiveSave);
+    this.titleOverlayEl.classList.add('is-visible');
+  }
+
+  public closeTitleScreen(): void {
+    this.titleOpen = false;
+    this.titleOverlayEl.inert = true;
+    this.root.classList.remove('is-title-open');
+    this.titleOverlayEl.classList.remove('is-visible');
+    this.renderTutorial();
+  }
+
+  private renderTitleOverlay(snapshot: PlanetSnapshot, hasActiveSave: boolean): void {
+    const dailyKey = getDailyDateKey();
+    const selectedMeta = getArchetypeMeta(this.selectedArchetype);
+    const hasSaveFlag = hasActiveSave ? '1' : '0';
+
+    const continueHtml = hasActiveSave
+      ? `<button type="button" class="title-continue-btn" data-action="title-continue">
+          <span class="title-continue-main">
+            <span class="title-continue-label">▶ Continue Voyage</span>
+            <span class="title-continue-meta">${escapeHtml(snapshot.planetName)} · Era ${snapshot.era.numeral} · ${Math.round(snapshot.stats.harmony)}% Harmony</span>
+          </span>
+          <span aria-hidden="true">→</span>
+        </button>`
+      : '';
+
+    const cardsHtml = ARCHETYPES.map((arch) => {
+      const isSelected = arch.id === this.selectedArchetype;
+      return `<button type="button" class="archetype-card ${isSelected ? 'is-selected' : ''}"
+        style="--arch-accent:${arch.accentColor}"
+        data-action="title-pick-archetype" data-archetype="${arch.id}" data-has-save="${hasSaveFlag}"
+        aria-pressed="${isSelected}">
+        <span class="archetype-card-top">
+          <span class="archetype-icon" aria-hidden="true">${arch.icon}</span>
+          ${arch.isDaily ? `<span class="archetype-daily-badge">Daily</span>` : ''}
+        </span>
+        <span class="archetype-name">${escapeHtml(arch.name)}</span>
+        <span class="archetype-tagline">${escapeHtml(arch.tagline)}</span>
+      </button>`;
+    }).join('');
+
+    this.titleOverlayEl.innerHTML = `
+      <div class="title-hero">
+        <span class="title-badge">✦ ORBITA 2.0</span>
+        <h1 class="title-logo">ORBITA</h1>
+        <p class="title-subtitle">Living Pocket Planet</p>
+      </div>
+
+      <div class="title-card glass-surface hud-interactive">
+        ${continueHtml}
+        <div class="title-section-row">
+          <span class="title-section-label">Choose Planet Archetype</span>
+          <span class="title-daily-chip">Daily · ${escapeHtml(dailyKey)}</span>
+        </div>
+        <div class="archetype-strip" role="listbox" aria-label="Planet Archetypes">
+          ${cardsHtml}
+        </div>
+        <div class="setting-desc" style="padding: 0 2px;">${escapeHtml(selectedMeta.description)}</div>
+        <div class="title-actions-row">
+          <button type="button" class="btn-primary" data-action="title-start-voyage">
+            Launch ${escapeHtml(selectedMeta.name)}
+          </button>
+          <button type="button" class="btn-secondary" style="flex: 0.65;" data-action="title-start-zen">
+            Zen Sandbox
+          </button>
+        </div>
+        <div class="title-meta-footer">
+          <span>★ ${snapshot.codex.totalStars} Mastery Stars</span>
+          <span>•</span>
+          <span>${snapshot.codex.discoveredEvolutions.length}/${snapshot.codex.totalEvolutions} Evolutions</span>
+        </div>
+      </div>
+    `;
+  }
+
+  public advanceTutorial(completedStep: 1 | 2 | 3): void {
+    if (this.tutorialStep >= 3) return;
+    if (completedStep === 1 && this.tutorialStep === 0) {
+      this.tutorialStep = 1;
+    } else if (completedStep === 2 && this.tutorialStep <= 1) {
+      this.tutorialStep = 2;
+    } else if (completedStep === 3 && this.tutorialStep <= 2) {
+      this.tutorialStep = 3;
+      saveTutorialDone();
+    }
+    this.renderTutorial();
+  }
+
+  private renderTutorial(): void {
+    if (this.tutorialStep >= 3 || this.titleOpen) {
+      this.tutorialPillEl.classList.remove('is-visible');
+      return;
+    }
+    const text = TUTORIAL_STEPS[this.tutorialStep];
+    this.tutorialPillEl.innerHTML = `
+      <div class="tutorial-text-wrap">
+        <span class="tutorial-step-badge">${this.tutorialStep + 1}/3</span>
+        <span class="tutorial-copy">${escapeHtml(text)}</span>
+      </div>
+      <button type="button" class="tutorial-skip-btn" data-action="skip-tutorial">Skip</button>
+    `;
+    this.tutorialPillEl.classList.add('is-visible');
+  }
+
+  public spawnFloatingPopup(
+    text: string,
+    pos: ScreenPosition | null,
+    variant: FloatingPopupVariant = 'score',
+    offsetY = 0
+  ): void {
+    if (!pos || !pos.visible) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const x = Math.max(76, Math.min(vw - 76, pos.x));
+    const y = Math.max(120, Math.min(vh - 160, pos.y + offsetY));
+
+    const el = document.createElement('div');
+    el.className = `floating-popup is-${variant}`;
+    el.textContent = text;
+    el.style.left = `${x.toFixed(1)}px`;
+    el.style.top = `${y.toFixed(1)}px`;
+    this.popupsLayerEl.appendChild(el);
+
+    const remove = (): void => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    };
+    el.addEventListener('animationend', remove, { once: true });
+    window.setTimeout(remove, 1300);
+  }
+
+  public setRaincallerTargeting(active: boolean): void {
+    this.raincallerTargeting = active;
+    this.raincallerBannerEl.classList.toggle('is-visible', active);
+    this.renderDock();
+  }
+
+  public showInspector(info: TileInspection): void {
+    if (!info.biome) {
+      this.hideInspector();
+      return;
+    }
+
+    const tempPct = Math.max(0, Math.min(100, Math.round(info.temperature * 100)));
+    const moistPct = Math.max(0, Math.min(100, Math.round(info.moisture * 100)));
+    const zoneLabel = info.climateZone.charAt(0).toUpperCase() + info.climateZone.slice(1);
+    const evoPill =
+      info.evolution !== 'none'
+        ? `<span class="inspector-evo-pill">✨ ${escapeHtml(info.evolutionLabel)}</span>`
+        : '';
+    const leyPill = info.isPentagon ? `<span class="preview-ley-tag">Ley Node</span>` : '';
+    const hintText = info.nextEvolutionHint
+      ? `💡 ${escapeHtml(info.nextEvolutionHint)}`
+      : info.evolution !== 'none'
+        ? `✨ Fully evolved ${escapeHtml(info.evolutionLabel)} thriving on your planet.`
+        : `✦ Connect complementary biomes around this tile to unlock synergies.`;
+
+    this.inspectorCardEl.innerHTML = `
+      <div class="inspector-header">
+        <div class="inspector-title-group">
+          <span class="inspector-icon">${getBiomeIconSvg(info.biome)}</span>
+          <div class="inspector-names">
+            <div class="inspector-name-row">
+              <span class="inspector-biome-name">${escapeHtml(info.biomeLabel)}</span>
+              ${evoPill}
+              ${leyPill}
+            </div>
+            <span class="inspector-sub">${zoneLabel} Zone · Pop ${info.population} · ${info.synergyLinks.length} Synergy Links</span>
+          </div>
+        </div>
+        <button type="button" class="dialog-close-btn" data-action="close-inspector" aria-label="Close inspector">✕</button>
+      </div>
+      <div class="inspector-bars">
+        <div class="climate-bar-item">
+          <div class="climate-bar-head"><span>Temperature</span><span>${tempPct}%</span></div>
+          <div class="climate-bar-track"><div class="climate-bar-fill is-temp" style="width:${tempPct}%"></div></div>
+        </div>
+        <div class="climate-bar-item">
+          <div class="climate-bar-head"><span>Moisture</span><span>${moistPct}%</span></div>
+          <div class="climate-bar-track"><div class="climate-bar-fill is-moisture" style="width:${moistPct}%"></div></div>
+        </div>
+      </div>
+      <div class="inspector-hint">${hintText}</div>
+    `;
+    this.inspectorCardEl.classList.add('is-visible');
+  }
+
+  public hideInspector(): void {
+    this.inspectorCardEl.classList.remove('is-visible');
   }
 
   private updateAudioButton(): void {
@@ -453,10 +844,14 @@ export class HudController {
 
     // Harmony ring
     const harmony = Math.max(0, Math.min(100, Math.round(snapshot.stats.harmony)));
-    const circumference = 2 * Math.PI * 15;
+    const circumference = 2 * Math.PI * 14.5;
     const offset = circumference * (1 - harmony / 100);
     this.harmonyFillEl.style.strokeDashoffset = offset.toFixed(2);
     this.harmonyValueEl.textContent = `${harmony}%`;
+
+    // Era badge
+    this.eraBadgeEl.textContent = `Era ${snapshot.era.numeral}`;
+    this.eraBadgeEl.title = `Era ${snapshot.era.numeral}: ${snapshot.era.name}`;
 
     // Score & deck/tiles
     this.scoreValueEl.textContent = snapshot.stats.score.toLocaleString();
@@ -470,6 +865,9 @@ export class HudController {
       this.deckValueEl.classList.remove('is-low');
     }
 
+    // Codex count badge
+    this.codexBadgeEl.textContent = String(snapshot.codex.discoveredEvolutions.length);
+
     // Mode pill
     const isSandbox = snapshot.mode === 'sandbox';
     this.modeBtn.textContent = isSandbox ? 'Zen' : 'Voyage';
@@ -477,6 +875,7 @@ export class HudController {
 
     this.updateAudioButton();
     this.renderWishes(snapshot);
+    this.renderBlessingChips(snapshot);
     this.renderDock();
   }
 
@@ -499,11 +898,42 @@ export class HudController {
       .join('');
   }
 
+  private renderBlessingChips(snapshot: PlanetSnapshot): void {
+    if (snapshot.blessings.length === 0) {
+      this.blessingStripEl.innerHTML = '';
+      return;
+    }
+    this.blessingStripEl.innerHTML = snapshot.blessings
+      .map(
+        (b) => `<button type="button" class="blessing-mini-chip" data-action="blessing-info"
+          data-desc="${escapeHtml(`${b.icon} ${b.name}: ${b.description}`)}"
+          title="${escapeHtml(b.description)}">
+          <span aria-hidden="true">${b.icon}</span>
+          <span>${escapeHtml(b.name)}</span>
+        </button>`
+      )
+      .join('');
+  }
+
   private renderDock(): void {
     const snapshot = this.lastSnapshot;
     if (!snapshot) return;
 
     if (snapshot.mode === 'voyage') {
+      const flow = snapshot.flow;
+      const isHot = flow.multiplier > 1.0;
+      const flowPct = Math.round(Math.max(0, Math.min(1, flow.charge)) * 100);
+      const multLabel = Number.isInteger(flow.multiplier)
+        ? `×${flow.multiplier}`
+        : `×${flow.multiplier.toFixed(1)}`;
+
+      const pwr = snapshot.activePower;
+      const rainLabel = this.raincallerTargeting
+        ? '⛈️ Tap Planet...'
+        : pwr.ready
+          ? '⛈️ Raincaller Ready!'
+          : `⛈️ Raincaller ${pwr.charge}/${pwr.maxCharge}`;
+
       const handCards = [0, 1, 2]
         .map((idx) => {
           const biome = snapshot.hand[idx];
@@ -532,6 +962,17 @@ export class HudController {
           </button>`;
 
       this.dockPanelEl.innerHTML = `
+        <div class="voyage-power-bar">
+          <div class="flow-pill ${isHot ? 'is-hot' : ''}" aria-label="Flow combo multiplier ${multLabel}">
+            <span>⚡ ${multLabel} FLOW</span>
+            <span class="flow-meter"><span class="flow-meter-fill" style="width:${flowPct}%"></span></span>
+          </div>
+          <button type="button" class="raincaller-btn ${pwr.ready ? 'is-ready' : ''} ${this.raincallerTargeting ? 'is-targeting' : ''}"
+            data-action="toggle-raincaller" ${pwr.ready || this.raincallerTargeting ? '' : 'disabled'}
+            aria-pressed="${this.raincallerTargeting}">
+            ${rainLabel}
+          </button>
+        </div>
         <div class="voyage-row">
           ${handCards}
           ${holdHtml}
@@ -585,6 +1026,7 @@ export class HudController {
   }
 
   public showPreview(preview: PlacementPreview, pos: ScreenPosition | null): void {
+    this.hideInspector();
     const isErase = preview.biome === null;
     const title = isErase ? 'Erase Tile' : BIOME_META[preview.biome!].label;
     const icon = getBiomeIconSvg(isErase ? 'eraser' : preview.biome!);
@@ -602,9 +1044,7 @@ export class HudController {
       .map((evo) => `<div class="preview-evo">✨ Evolves to ${escapeHtml(evo.label)}</div>`)
       .join('');
 
-    const scoreBadge = isErase
-      ? ''
-      : `<span class="preview-score">+${preview.totalPoints}</span>`;
+    const scoreBadge = isErase ? '' : `<span class="preview-score">+${preview.totalPoints}</span>`;
     const leyTag =
       !isErase && preview.leyMultiplier > 1
         ? `<span class="preview-ley-tag">${preview.leyMultiplier}× Ley</span>`
@@ -642,7 +1082,7 @@ export class HudController {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     const clampedX = Math.max(155, Math.min(vw - 155, pos.x));
-    const clampedY = Math.max(175, Math.min(vh - 155, pos.y - 26));
+    const clampedY = Math.max(175, Math.min(vh - 170, pos.y - 24));
 
     this.previewBadgeEl.style.left = `${clampedX.toFixed(1)}px`;
     this.previewBadgeEl.style.top = `${clampedY.toFixed(1)}px`;
@@ -652,6 +1092,88 @@ export class HudController {
   public hidePreview(): void {
     this.previewVisible = false;
     this.previewBadgeEl.classList.remove('is-visible');
+  }
+
+  public openBlessingDraft(era: EraInfo, choices: readonly PlanetBlessing[]): void {
+    if (choices.length === 0) return;
+
+    const cardsHtml = choices
+      .map(
+        (b, idx) => `<button type="button" class="blessing-tarot-card"
+          style="--relic-accent:${b.accentColor}"
+          data-draft-choice="${b.id}" ${idx === 0 ? 'autofocus' : ''}>
+          <span class="blessing-tarot-icon" aria-hidden="true">${b.icon}</span>
+          <span class="blessing-tarot-content">
+            <span class="blessing-tarot-top">
+              <span class="blessing-tarot-name">${escapeHtml(b.name)}</span>
+              <span class="blessing-tarot-tag">${escapeHtml(b.tag)}</span>
+            </span>
+            <span class="blessing-tarot-desc">${escapeHtml(b.description)}</span>
+          </span>
+        </button>`
+      )
+      .join('');
+
+    this.draftDialog.innerHTML = `
+      <div class="draft-header-wrap">
+        <span class="draft-era-kicker">✦ ERA ${era.numeral} REACHED</span>
+        <h1 id="draft-title" class="dialog-title">${escapeHtml(era.name)}</h1>
+        <p class="draft-sub">Choose 1 of 3 Planet Blessings to shape your world</p>
+      </div>
+      <div class="dialog-body">
+        <div class="blessing-cards-stack">${cardsHtml}</div>
+      </div>
+    `;
+
+    this.draftDialog.onclick = (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-draft-choice]');
+      if (!btn) return;
+      const choiceId = btn.dataset.draftChoice as BlessingId | undefined;
+      if (!choiceId) return;
+      this.draftDialog.close();
+      this.callbacks.onChooseBlessing(choiceId);
+    };
+
+    if (!this.draftDialog.open) {
+      this.draftDialog.showModal();
+    }
+  }
+
+  public openCodex(codex: CodexProgress, recipes: readonly EvolutionRecipe[]): void {
+    const discovered = new Set(codex.discoveredEvolutions);
+    const cardsHtml = recipes
+      .map((recipe) => {
+        const unlocked = discovered.has(recipe.id);
+        return `<div class="codex-card ${unlocked ? '' : 'is-locked'}">
+          <div class="codex-card-top">
+            <span class="codex-card-icon">${getBiomeIconSvg(recipe.baseBiome)}</span>
+            <span class="codex-card-name">${unlocked ? escapeHtml(recipe.name) : '???'}</span>
+          </div>
+          <div class="codex-card-req">${escapeHtml(unlocked ? recipe.requirement : recipe.hint)}</div>
+          ${unlocked ? `<div class="codex-card-bonus">${escapeHtml(recipe.bonusDescription)}</div>` : ''}
+        </div>`;
+      })
+      .join('');
+
+    this.codexDialog.innerHTML = `
+      <div class="dialog-header">
+        <h1 id="codex-title" class="dialog-title">Evolution Codex</h1>
+        <form method="dialog">
+          <button type="submit" class="dialog-close-btn" aria-label="Close">✕</button>
+        </form>
+      </div>
+      <div class="dialog-body">
+        <div class="codex-summary-bar">
+          <span>✨ ${codex.discoveredEvolutions.length} / ${codex.totalEvolutions} Discovered</span>
+          <span style="color:var(--accent-gold)">★ ${codex.totalStars} Stars</span>
+        </div>
+        <div class="codex-grid">${cardsHtml}</div>
+      </div>
+    `;
+
+    if (!this.codexDialog.open) {
+      this.codexDialog.showModal();
+    }
   }
 
   public openPostcard(snapshot: PlanetSnapshot): void {
@@ -670,14 +1192,22 @@ export class HudController {
       })
       .join('');
 
-    const wondersHtml = snapshot.wishes
-      ? snapshot.wonders
-          .map(
-            (w) =>
-              `<li class="guide-item">${w.unlocked ? '✨' : '○'} <strong>${escapeHtml(w.name)}</strong> (${w.threshold}% Harmony) — ${escapeHtml(w.description)}</li>`
-          )
-          .join('')
-      : '';
+    const stars = Math.max(0, Math.min(3, snapshot.stats.masteryStars));
+    const starsHtml = [1, 2, 3]
+      .map((n) => `<span class="postcard-star ${n <= stars ? 'is-earned' : 'is-empty'}">★</span>`)
+      .join('');
+
+    const archMeta = getArchetypeMeta(snapshot.archetype);
+    const blessingsHtml = snapshot.blessings
+      .map((b) => `<li class="guide-item">${b.icon} <strong>${escapeHtml(b.name)}</strong> — ${escapeHtml(b.description)}</li>`)
+      .join('');
+
+    const wondersHtml = snapshot.wonders
+      .map(
+        (w) =>
+          `<li class="guide-item">${w.unlocked ? '✨' : '○'} <strong>${escapeHtml(w.name)}</strong> (${w.threshold}% Harmony) — ${escapeHtml(w.description)}</li>`
+      )
+      .join('');
 
     this.postcardDialog.innerHTML = `
       <div class="dialog-header">
@@ -687,6 +1217,10 @@ export class HudController {
         </form>
       </div>
       <div class="dialog-body">
+        <div class="postcard-stars" aria-label="${stars} out of 3 Mastery Stars">${starsHtml}</div>
+        <div class="setting-desc" style="text-align:center;">
+          ${archMeta.icon} ${escapeHtml(archMeta.name)} · Era ${snapshot.era.numeral} (${escapeHtml(snapshot.era.name)})
+        </div>
         <input type="text" class="postcard-name-input" data-ref="planet-name-input"
           value="${escapeHtml(snapshot.planetName)}" maxlength="28" aria-label="Planet name" />
 
@@ -700,23 +1234,25 @@ export class HudController {
             <div class="postcard-stat-lbl">Score</div>
           </div>
           <div class="postcard-stat">
+            <div class="postcard-stat-val">${snapshot.stats.population.toLocaleString()}</div>
+            <div class="postcard-stat-lbl">Population</div>
+          </div>
+          <div class="postcard-stat">
             <div class="postcard-stat-val">${Math.round(snapshot.stats.biodiversity)}%</div>
             <div class="postcard-stat-lbl">Biodiversity</div>
           </div>
-          <div class="postcard-stat">
-            <div class="postcard-stat-val">${snapshot.stats.tilesPlaced}/${snapshot.stats.totalTiles}</div>
-            <div class="postcard-stat-lbl">Tiles Placed</div>
-          </div>
         </div>
 
+        ${blessingsHtml ? `<div class="guide-section-title">Planet Blessings</div><ul class="guide-list">${blessingsHtml}</ul>` : ''}
         ${barsHtml ? `<div class="guide-section-title">Biomes</div><div class="biome-bars">${barsHtml}</div>` : ''}
         ${wondersHtml ? `<div class="guide-section-title">Era Wonders</div><ul class="guide-list">${wondersHtml}</ul>` : ''}
 
+        <button type="button" class="btn-primary" data-modal-action="export-png">📸 Save Postcard PNG</button>
         <div class="modal-btn-row">
-          <button type="button" class="btn-primary" data-modal-action="save-gallery">Save to Gallery</button>
+          <button type="button" class="btn-secondary" data-modal-action="save-gallery">Save to Gallery</button>
           <button type="button" class="btn-secondary" data-modal-action="continue-zen">Zen Sandbox</button>
         </div>
-        <button type="button" class="btn-secondary" data-modal-action="new-planet">Start New Planet</button>
+        <button type="button" class="btn-secondary" data-modal-action="new-planet">Choose New Planet</button>
       </div>
     `;
 
@@ -733,15 +1269,17 @@ export class HudController {
       if (nameInput && nameInput.value.trim()) {
         this.callbacks.onRenamePlanet(nameInput.value.trim());
       }
-      if (action === 'save-gallery') {
+      if (action === 'export-png') {
+        this.callbacks.onExportPostcard();
+      } else if (action === 'save-gallery') {
         this.callbacks.onSaveToGallery();
         this.showToast('Saved to Solar System Gallery');
       } else if (action === 'continue-zen') {
         this.callbacks.onToggleMode('sandbox');
         this.postcardDialog.close();
       } else if (action === 'new-planet') {
-        this.callbacks.onNewPlanet();
         this.postcardDialog.close();
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, true);
       }
     };
 
@@ -760,9 +1298,10 @@ export class HudController {
                 month: 'short',
                 day: 'numeric',
               });
+              const stars = '★'.repeat(Math.max(0, Math.min(3, p.masteryStars ?? p.stats.masteryStars ?? 0)));
               return `<div class="gallery-card">
                 <div class="gallery-card-top">
-                  <span class="gallery-card-name">${escapeHtml(p.name)}</span>
+                  <span class="gallery-card-name">${escapeHtml(p.name)} ${stars ? `<span style="color:var(--accent-gold);font-size:12px;">${stars}</span>` : ''}</span>
                   <span class="gallery-card-meta">${date} · ${p.mode === 'sandbox' ? 'Zen' : 'Voyage'}</span>
                 </div>
                 <div class="gallery-card-meta">
@@ -810,8 +1349,8 @@ export class HudController {
         this.openGallery(this.callbacks.onGetGallery());
         this.showToast('Planet saved to Gallery');
       } else if (el.dataset.galleryNew) {
-        this.callbacks.onNewPlanet();
         this.galleryDialog.close();
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, true);
       }
     };
 
@@ -821,14 +1360,41 @@ export class HudController {
   }
 
   public openSettings(): void {
+    const themes = this.callbacks.onGetThemeUnlocks();
+    const activeTheme = this.lastSnapshot?.selectedTheme ?? 'classic';
+    const totalStars = this.lastSnapshot?.codex.totalStars ?? 0;
+
+    const themesHtml = themes
+      .map((t) => {
+        const isActive = t.id === activeTheme;
+        const swatches = THEME_SWATCHES[t.id]
+          .map((c) => `<span class="theme-swatch" style="background:${c}"></span>`)
+          .join('');
+        const status = isActive
+          ? '✦ Active'
+          : t.unlocked
+            ? 'Unlocked'
+            : `🔒 ★ ${t.requiredStars} Stars`;
+        return `<button type="button" class="theme-card ${isActive ? 'is-active' : ''} ${t.unlocked ? '' : 'is-locked'}"
+          data-theme-pick="${t.id}" ${t.unlocked ? '' : 'disabled'}>
+          <span class="theme-swatches">${swatches}</span>
+          <span class="theme-name">${escapeHtml(t.name)}</span>
+          <span class="theme-status">${status}</span>
+        </button>`;
+      })
+      .join('');
+
     this.settingsDialog.innerHTML = `
       <div class="dialog-header">
-        <h1 id="settings-title" class="dialog-title">Settings & Guide</h1>
+        <h1 id="settings-title" class="dialog-title">Settings & Themes</h1>
         <form method="dialog">
           <button type="submit" class="dialog-close-btn" aria-label="Close">✕</button>
         </form>
       </div>
       <div class="dialog-body">
+        <div class="guide-section-title">Cosmetic Themes (★ ${totalStars} Earned)</div>
+        <div class="theme-grid">${themesHtml}</div>
+
         <div class="setting-row">
           <div class="setting-text">
             <span class="setting-name">Quick Place</span>
@@ -841,7 +1407,7 @@ export class HudController {
         <div class="setting-row">
           <div class="setting-text">
             <span class="setting-name">Soundscape</span>
-            <span class="setting-desc">Procedural kalimba plucks & adaptive ocean ambience.</span>
+            <span class="setting-desc">Era-reactive pentatonic chords, biome foley & ocean ambience.</span>
           </div>
           <button type="button" class="toggle-switch" role="switch"
             aria-checked="${!this.muted}" data-setting="sound" aria-label="Toggle Soundscape"></button>
@@ -849,25 +1415,29 @@ export class HudController {
 
         <div class="guide-section-title">Controls</div>
         <ul class="guide-list">
-          <li class="guide-item"><strong>1-Finger Drag:</strong> Spin the planet freely in any direction.</li>
-          <li class="guide-item"><strong>2-Finger Pinch / Scroll:</strong> Zoom between Orbital and Diorama view.</li>
-          <li class="guide-item"><strong>Tap Tile:</strong> Preview synergies & evolutions, tap again or press Place to build.</li>
+          <li class="guide-item"><strong>Tap Empty Tile:</strong> Preview 3D Synergy Arcs, tap again or press Place to build.</li>
+          <li class="guide-item"><strong>Tap Placed Tile:</strong> Inspect climate, population & next evolution hint.</li>
+          <li class="guide-item"><strong>Raincaller:</strong> Charges every 6 placements to summon a localized rainstorm.</li>
         </ul>
 
-        <div class="guide-section-title">Dynamic Evolutions</div>
-        <ul class="guide-list">
-          <li class="guide-item"><strong>Harbor:</strong> Place a Village beside 2+ Oceans to launch Sailboats & Lighthouses.</li>
-          <li class="guide-item"><strong>Ancient Canopy:</strong> Connect 3+ Forests to summon circling Bird Flocks.</li>
-          <li class="guide-item"><strong>Golden Wheat:</strong> Place a Windmill beside Meadows & Villages.</li>
-          <li class="guide-item"><strong>Emerald Oasis:</strong> Place a Desert beside an Ocean or Glacial Spring.</li>
-          <li class="guide-item"><strong>Stargazer Spire:</strong> Place an Observatory on a glowing Pentagon Ley Node for 2× Resonance.</li>
-        </ul>
-
-        <button type="button" class="btn-secondary" data-setting="new-planet">Start New Planet</button>
+        <div class="modal-btn-row">
+          <button type="button" class="btn-secondary" data-setting="open-title">Title & Archetypes</button>
+          <button type="button" class="btn-secondary" data-setting="new-planet">Quick Reset</button>
+        </div>
       </div>
     `;
 
     this.settingsDialog.onclick = (e) => {
+      const themeBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-theme-pick]');
+      if (themeBtn) {
+        const themeId = themeBtn.dataset.themePick as CosmeticThemeId | undefined;
+        if (themeId && this.callbacks.onSelectTheme(themeId)) {
+          this.showToast(`Theme switched`);
+          this.openSettings();
+        }
+        return;
+      }
+
       const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-setting]');
       if (!btn) return;
       const setting = btn.dataset.setting;
@@ -879,6 +1449,9 @@ export class HudController {
         this.muted = this.callbacks.onToggleMute();
         btn.setAttribute('aria-checked', String(!this.muted));
         this.updateAudioButton();
+      } else if (setting === 'open-title') {
+        this.settingsDialog.close();
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, true);
       } else if (setting === 'new-planet') {
         this.callbacks.onNewPlanet();
         this.settingsDialog.close();
@@ -889,4 +1462,119 @@ export class HudController {
       this.settingsDialog.showModal();
     }
   }
+}
+
+/**
+ * Composites the live WebGL planet image with a clean ORBITA 2.0 postcard frame and triggers a PNG download.
+ */
+export async function exportPostcardPng(snapshot: PlanetSnapshot, planetImageDataUrl: string): Promise<void> {
+  const width = 1080;
+  const height = 1350;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  // OLED space backdrop
+  ctx.fillStyle = '#000000';
+  ctx.fillRect(0, 0, width, height);
+
+  const img = new Image();
+  await new Promise<void>((resolve, reject) => {
+    img.onload = () => resolve();
+    img.onerror = () => reject(new Error('Failed to load planet snapshot'));
+    img.src = planetImageDataUrl;
+  });
+
+  // Draw planet canvas centered with aspect cover
+  const imgAspect = img.width / Math.max(1, img.height);
+  const targetAspect = width / height;
+  let drawW = width;
+  let drawH = height;
+  let offsetX = 0;
+  let offsetY = 0;
+  if (imgAspect > targetAspect) {
+    drawH = height;
+    drawW = height * imgAspect;
+    offsetX = (width - drawW) * 0.5;
+  } else {
+    drawW = width;
+    drawH = width / imgAspect;
+    offsetY = (height - drawH) * 0.5;
+  }
+  ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
+
+  // Top & bottom subtle gradient vignettes for legible typography
+  const topGrad = ctx.createLinearGradient(0, 0, 0, 260);
+  topGrad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
+  topGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  ctx.fillStyle = topGrad;
+  ctx.fillRect(0, 0, width, 260);
+
+  const botGrad = ctx.createLinearGradient(0, height - 300, 0, height);
+  botGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+  botGrad.addColorStop(1, 'rgba(0, 0, 0, 0.88)');
+  ctx.fillStyle = botGrad;
+  ctx.fillRect(0, height - 300, width, 300);
+
+  // Header
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#f5c469';
+  ctx.font = '700 24px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText('✦  O R B I T A   2 . 0  ✦', width / 2, 74);
+
+  ctx.fillStyle = '#f8f5ee';
+  ctx.font = '800 54px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText(snapshot.planetName, width / 2, 138);
+
+  const arch = getArchetypeMeta(snapshot.archetype);
+  ctx.fillStyle = 'rgba(248, 245, 238, 0.76)';
+  ctx.font = '600 24px -apple-system, BlinkMacSystemFont, sans-serif';
+  const subText = snapshot.dailyDateKey
+    ? `${arch.name} (${snapshot.dailyDateKey})  ·  Era ${snapshot.era.numeral} — ${snapshot.era.name}`
+    : `${arch.name}  ·  Era ${snapshot.era.numeral} — ${snapshot.era.name}`;
+  ctx.fillText(subText, width / 2, 180);
+
+  // Bottom glass stats card
+  const cardX = 56;
+  const cardY = height - 210;
+  const cardW = width - 112;
+  const cardH = 152;
+  ctx.fillStyle = 'rgba(14, 19, 32, 0.78)';
+  ctx.strokeStyle = 'rgba(245, 196, 105, 0.35)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY, cardW, cardH, 28);
+  ctx.fill();
+  ctx.stroke();
+
+  const stars = Math.max(0, Math.min(3, snapshot.stats.masteryStars));
+  const starStr = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+
+  const cols = [
+    { label: 'SCORE', value: snapshot.stats.score.toLocaleString() },
+    { label: 'HARMONY', value: `${Math.round(snapshot.stats.harmony)}%` },
+    { label: 'ERA', value: snapshot.era.numeral },
+    { label: 'MASTERY', value: starStr },
+  ];
+
+  cols.forEach((col, i) => {
+    const cx = cardX + (cardW / cols.length) * (i + 0.5);
+    ctx.fillStyle = i === 3 ? '#f5c469' : '#f8f5ee';
+    ctx.font = '800 38px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(col.value, cx, cardY + 76);
+
+    ctx.fillStyle = 'rgba(248, 245, 238, 0.58)';
+    ctx.font = '700 18px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(col.label, cx, cardY + 114);
+  });
+
+  const slug = snapshot.planetName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'planet';
+  const link = document.createElement('a');
+  link.download = `orbita-${slug}.png`;
+  link.href = canvas.toDataURL('image/png');
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
 }

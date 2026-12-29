@@ -3,8 +3,17 @@ import './ui/styles.css';
 import { Soundscape } from './audio/soundscape';
 import { PlanetScene, type TimePreset } from './render/planetScene';
 import { PlanetState } from './sim/planetState';
-import type { BiomeType, GameMode, PlanetSnapshot, WeatherMode } from './sim/types';
-import { HudController } from './ui/hud';
+import { EVOLUTION_RECIPES } from './sim/synergy';
+import type {
+  BiomeType,
+  BlessingId,
+  CosmeticThemeId,
+  GameMode,
+  PlanetArchetype,
+  PlanetSnapshot,
+  WeatherMode,
+} from './sim/types';
+import { exportPostcardPng, HudController } from './ui/hud';
 
 const QUICK_PLACE_STORAGE_KEY = 'orbita_quick_place_v1';
 const WEATHER_ORDER: readonly WeatherMode[] = ['auto', 'clear', 'rain', 'aurora'];
@@ -33,7 +42,6 @@ function saveQuickPlacePref(enabled: boolean): void {
 }
 
 function computeNightFactor(hour: number): number {
-  // 12:00 = 0 (brightest day), 0:00 / 24:00 = 1 (deepest night)
   const rad = ((hour - 12) / 12) * Math.PI;
   const raw = 0.5 - 0.5 * Math.cos(rad);
   return Math.max(0, Math.min(1, raw));
@@ -53,6 +61,8 @@ function bootstrap(): void {
   const soundscape = new Soundscape();
   let quickPlace = loadQuickPlacePref();
   let previewTileId: number | null = null;
+  let inspectedTileId: number | null = null;
+  let raincallerTargeting = false;
   let lastPostcardShownTurn = -1;
 
   // Unlock iOS Web Audio on first user gesture anywhere in the viewport
@@ -66,10 +76,43 @@ function bootstrap(): void {
   const clearPreview = (): void => {
     previewTileId = null;
     scene.setPreview(null, null, false);
+    scene.setSynergyLinks([]);
     hud.hidePreview();
   };
 
+  const clearInspector = (): void => {
+    if (inspectedTileId !== null) {
+      inspectedTileId = null;
+      scene.setInspectedTile(null);
+      hud.hideInspector();
+    }
+  };
+
+  const setRaincallerMode = (active: boolean): void => {
+    raincallerTargeting = active;
+    hud.setRaincallerTargeting(active);
+    if (active) {
+      clearPreview();
+      clearInspector();
+    }
+  };
+
+  const openInspectorForTile = (tileId: number): void => {
+    clearPreview();
+    const info = state.inspectTile(tileId);
+    if (!info || !info.biome) {
+      clearInspector();
+      return;
+    }
+    inspectedTileId = tileId;
+    scene.setInspectedTile(tileId);
+    hud.showInspector(info);
+    soundscape.playInspect();
+    hud.advanceTutorial(3);
+  };
+
   const showPreviewForTile = (tileId: number): void => {
+    clearInspector();
     const preview = state.previewTile(tileId);
     if (!preview.valid) {
       clearPreview();
@@ -77,11 +120,13 @@ function bootstrap(): void {
     }
     previewTileId = tileId;
     scene.setPreview(tileId, preview.biome, preview.valid);
+    scene.setSynergyLinks(preview.synergyLinks);
     const pos = scene.projectTileToScreen(tileId);
     hud.showPreview(preview, pos);
 
     const cell = state.cells[tileId];
     soundscape.playPreview(cell?.isPentagon ?? false);
+    hud.advanceTutorial(1);
   };
 
   const confirmPreview = (): void => {
@@ -94,13 +139,40 @@ function bootstrap(): void {
   const scene = new PlanetScene(canvasHost, {
     onTileTap: (tileId) => {
       soundscape.unlock();
+      if (hud.isTitleOpen()) return;
+
       if (tileId === null) {
         clearPreview();
+        clearInspector();
+        return;
+      }
+
+      if (raincallerTargeting) {
+        const res = state.triggerRaincaller(tileId);
+        setRaincallerMode(false);
+        if (!res) {
+          hud.showToast('Raincaller is recharging');
+        }
+        return;
+      }
+
+      const snap = state.getSnapshot();
+      const tappedTile = snap.tiles[tileId];
+      const isSandboxEraser = snap.mode === 'sandbox' && snap.selectedSandboxBiome === null;
+
+      // Tap an already-placed tile -> open Tile Inspector (unless erasing in Zen Sandbox)
+      if (tappedTile && tappedTile.biome !== null && !isSandboxEraser) {
+        if (inspectedTileId === tileId) {
+          clearInspector();
+        } else {
+          openInspectorForTile(tileId);
+        }
         return;
       }
 
       if (quickPlace) {
         clearPreview();
+        clearInspector();
         state.placeTile(tileId);
         return;
       }
@@ -138,10 +210,14 @@ function bootstrap(): void {
       },
       onUndo: () => {
         clearPreview();
+        clearInspector();
+        setRaincallerMode(false);
         state.undo();
       },
       onToggleMode: (mode: GameMode) => {
         clearPreview();
+        clearInspector();
+        setRaincallerMode(false);
         state.setMode(mode);
         hud.showToast(mode === 'sandbox' ? 'Zen Sandbox Mode' : 'Voyage Mode');
       },
@@ -183,16 +259,59 @@ function bootstrap(): void {
       },
       onLoadFromGallery: (planetId: string) => {
         clearPreview();
+        clearInspector();
+        setRaincallerMode(false);
         state.loadFromGallery(planetId);
       },
       onDeleteFromGallery: (planetId: string) => {
         state.deleteFromGallery(planetId);
       },
       onGetGallery: () => state.getGallery(),
-      onNewPlanet: () => {
+      onNewPlanet: (archetype?: PlanetArchetype, mode?: GameMode) => {
         clearPreview();
+        clearInspector();
+        setRaincallerMode(false);
+        scene.setAutoRotate(false);
         lastPostcardShownTurn = -1;
-        state.newPlanet({ mode: state.getSnapshot().mode });
+        state.newPlanet({
+          archetype: archetype ?? state.getSnapshot().archetype,
+          mode: mode ?? state.getSnapshot().mode,
+          starterTerrain: true,
+        });
+      },
+      onContinueVoyage: () => {
+        scene.setAutoRotate(false);
+        const snap = state.getSnapshot();
+        if (snap.pendingBlessingDraft && snap.pendingBlessingDraft.length > 0) {
+          hud.openBlessingDraft(snap.era, snap.pendingBlessingDraft);
+        }
+      },
+      onChooseBlessing: (id: BlessingId) => {
+        state.chooseBlessing(id);
+      },
+      onToggleRaincaller: () => {
+        const snap = state.getSnapshot();
+        if (raincallerTargeting) {
+          setRaincallerMode(false);
+        } else if (snap.activePower.ready) {
+          setRaincallerMode(true);
+        }
+      },
+      onCloseInspector: () => {
+        clearInspector();
+      },
+      onGetEvolutionRecipes: () => EVOLUTION_RECIPES,
+      onGetThemeUnlocks: () => state.getThemeUnlocks(),
+      onSelectTheme: (theme: CosmeticThemeId) => state.setCosmeticTheme(theme),
+      onExportPostcard: () => {
+        const dataUrl = scene.capturePostcardDataUrl();
+        void exportPostcardPng(state.getSnapshot(), dataUrl)
+          .then(() => {
+            hud.showToast('📸 Postcard PNG saved!');
+          })
+          .catch(() => {
+            hud.showToast('Could not export postcard');
+          });
       },
       onUiClick: () => {
         soundscape.unlock();
@@ -205,7 +324,18 @@ function bootstrap(): void {
 
   const handleSnapshot = (snapshot: PlanetSnapshot): void => {
     scene.syncSnapshot(snapshot);
+    scene.setCosmeticTheme(snapshot.selectedTheme);
     hud.update(snapshot);
+
+    // Refresh inspector if currently inspecting a tile
+    if (inspectedTileId !== null) {
+      const refreshed = state.inspectTile(inspectedTileId);
+      if (refreshed && refreshed.biome) {
+        hud.showInspector(refreshed);
+      } else {
+        clearInspector();
+      }
+    }
 
     const ev = snapshot.lastEvent;
     if (!ev) return;
@@ -213,29 +343,87 @@ function bootstrap(): void {
     switch (ev.type) {
       case 'tile_placed': {
         const cell = state.cells[ev.tileId];
+        const pos = scene.projectTileToScreen(ev.tileId);
         soundscape.playPlacement(
           ev.biome,
           ev.combo,
           cell ? Math.abs(cell.latitude) : 0.5,
-          ev.isPentagon
+          ev.isPentagon,
+          ev.flowMultiplier
         );
+
+        if (ev.points > 0) {
+          hud.spawnFloatingPopup(`+${ev.points}`, pos, 'score', 0);
+        }
+
+        if (ev.flowMultiplier >= 1.5) {
+          const multText = Number.isInteger(ev.flowMultiplier)
+            ? `×${ev.flowMultiplier}`
+            : `×${ev.flowMultiplier.toFixed(1)}`;
+          hud.spawnFloatingPopup(`⚡ ${multText} FLOW!`, pos, 'flow', -30);
+        }
+
         if (ev.evolutions.length > 0) {
           soundscape.playEvolution();
+          scene.triggerCameraPunch(0.7);
+          hud.spawnFloatingPopup(`✨ ${ev.evolutions[0].label.toUpperCase()}!`, pos, 'evolution', -58);
           hud.showToast(`✨ Evolved: ${ev.evolutions[0].label}`);
         }
+
+        hud.advanceTutorial(2);
         break;
       }
       case 'tile_erased':
       case 'undo':
         soundscape.playUndo();
         break;
-      case 'wish_completed':
+      case 'wish_completed': {
         soundscape.playWishComplete();
         scene.triggerWishCelebration(ev.wish.tileId);
+        scene.triggerCameraPunch(0.5);
+        const pos = scene.projectTileToScreen(ev.wish.tileId);
+        hud.spawnFloatingPopup(`✦ +${ev.wish.rewardTiles} TILES!`, pos, 'wish', -22);
         hud.showToast(`✦ Wish Complete! +${ev.wish.rewardTiles} Tiles`);
+        break;
+      }
+      case 'era_up': {
+        soundscape.playEraUp(ev.era.era);
+        scene.triggerCameraPunch(0.85);
+        hud.advanceTutorial(2);
+        hud.showToast(`✦ Era ${ev.era.numeral}: ${ev.era.name}`);
+        if (ev.choices.length > 0 && !hud.isTitleOpen()) {
+          window.setTimeout(() => {
+            const latest = state.getSnapshot();
+            if (latest.pendingBlessingDraft && latest.pendingBlessingDraft.length > 0) {
+              hud.openBlessingDraft(latest.era, latest.pendingBlessingDraft);
+            }
+          }, 380);
+        }
+        break;
+      }
+      case 'blessing_chosen': {
+        soundscape.playBlessingDraft();
+        hud.showToast(`${ev.blessing.icon} ${ev.blessing.name} active!`);
+        break;
+      }
+      case 'raincaller_used': {
+        soundscape.playRaincaller();
+        scene.triggerRaincallerEffect(ev.tileId);
+        scene.triggerCameraPunch(0.6);
+        const pos = scene.projectTileToScreen(ev.tileId);
+        hud.spawnFloatingPopup(`⛈️ RAINCALLER!`, pos, 'rain', -10);
+        if (ev.harmonyBonus > 0) {
+          hud.spawnFloatingPopup(`+${ev.harmonyBonus}% HARMONY`, pos, 'wish', -42);
+        }
+        hud.showToast(`⛈️ Raincaller blessed ${ev.affectedTileIds.length} tiles!`);
+        break;
+      }
+      case 'theme_changed':
+        scene.setCosmeticTheme(ev.theme);
         break;
       case 'wonder_unlocked':
         soundscape.playWonderUnlocked();
+        scene.triggerCameraPunch(0.6);
         hud.showToast(`✨ Era Wonder: ${ev.wonder.name}`);
         break;
       case 'planet_completed':
@@ -249,20 +437,25 @@ function bootstrap(): void {
         break;
       case 'planet_reset':
         clearPreview();
+        clearInspector();
+        setRaincallerMode(false);
         hud.showToast(`New world: ${snapshot.planetName}`);
         break;
     }
   };
 
-  // Initial sync
+  // Initial sync + Live-Planet Title Screen over rotating globe
   const initialSnapshot = state.getSnapshot();
   scene.syncSnapshot(initialSnapshot);
+  scene.setCosmeticTheme(initialSnapshot.selectedTheme);
+  scene.setAutoRotate(true);
   hud.update(initialSnapshot);
   hud.setTimeReadout(scene.getTimeOfDay(), scene.isAutoTime());
+  hud.openTitleScreen(initialSnapshot, state.hasActiveSave());
 
   state.subscribe(handleSnapshot);
 
-  // Periodic climate decay + adaptive ambience update (1 Hz)
+  // Periodic climate decay + Era-reactive adaptive ambience update (1 Hz)
   window.setInterval(() => {
     state.tickClimate(1.0);
     const snap = state.getSnapshot();
@@ -274,6 +467,8 @@ function bootstrap(): void {
       oceanRatio,
       harmony: snap.stats.harmony,
       isRaining: scene.getWeatherMode() === 'rain',
+      era: snap.era.era,
+      flowMultiplier: snap.flow.multiplier,
     });
 
     hud.setTimeReadout(hour, scene.isAutoTime());

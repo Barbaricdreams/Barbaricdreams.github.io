@@ -14,20 +14,35 @@ export function computeBaseTemperature(latitude: number): number {
 
 /**
  * Recalculates temperature and moisture across all tiles based on latitude,
- * biome modifiers, Ocean/Glacial Spring irrigation, and active rainBoost.
+ * biome modifiers, Volcano geothermal warmth, Ocean/Glacial Spring/Caldera Lagoon irrigation,
+ * and active rainBoost.
  */
 export function recalculateClimate(cells: readonly TileCell[], tiles: TileState[]): void {
   const n = tiles.length;
   const waterSpread = new Float32Array(n);
+  const heatSpread = new Float32Array(n);
 
-  // Seed direct water sources and 1-hop / 2-hop moisture propagation
+  // Seed direct water sources (Ocean, Glacial Spring, Caldera Lagoon) and geothermal heat (Volcano)
   for (let i = 0; i < n; i++) {
     const t = tiles[i];
+
+    if (t.biome === 'volcano') {
+      const coreHeat = t.evolution === 'magma_spire' ? 0.45 : 0.35;
+      if (coreHeat > heatSpread[i]) heatSpread[i] = coreHeat;
+      const nbHeat = t.evolution === 'magma_spire' ? 0.24 : 0.18;
+      const n1 = cells[i].neighbors;
+      for (let j = 0; j < n1.length; j++) {
+        const nb1 = n1[j];
+        if (nbHeat > heatSpread[nb1]) heatSpread[nb1] = nbHeat;
+      }
+    }
+
     const isOcean = t.biome === 'ocean';
     const isSpring = t.biome === 'mountain' && t.evolution === 'glacial_spring';
-    if (!isOcean && !isSpring) continue;
+    const isCaldera = t.biome === 'volcano' && t.evolution === 'caldera_lagoon';
+    if (!isOcean && !isSpring && !isCaldera) continue;
 
-    const sourceStrength = isOcean ? 1.0 : 0.85;
+    const sourceStrength = isOcean ? 1.0 : isCaldera ? 0.9 : 0.85;
     if (sourceStrength > waterSpread[i]) waterSpread[i] = sourceStrength;
 
     const hop1Strength = isOcean ? 0.58 : 0.52;
@@ -50,16 +65,19 @@ export function recalculateClimate(cells: readonly TileCell[], tiles: TileState[
     const t = tiles[i];
     const cell = cells[i];
 
-    let temp = computeBaseTemperature(cell.latitude);
+    let temp = computeBaseTemperature(cell.latitude) + heatSpread[i];
     if (t.biome === 'mountain') temp -= 0.18;
     else if (t.biome === 'desert') temp += 0.12;
     else if (t.biome === 'ocean') temp += 0.04;
     else if (t.biome === 'forest') temp -= 0.03;
+    else if (t.biome === 'sanctuary') temp += 0.02;
 
     let moisture = 0.2 + waterSpread[i] * 0.72;
     if (t.biome === 'ocean') moisture = 1.0;
     else if (t.biome === 'forest') moisture += 0.14;
     else if (t.biome === 'meadow') moisture += 0.06;
+    else if (t.biome === 'sanctuary') moisture += 0.12;
+    else if (t.biome === 'volcano' && t.evolution !== 'caldera_lagoon') moisture -= 0.12;
     else if (t.biome === 'desert' && t.evolution !== 'emerald_oasis') moisture -= 0.25;
 
     moisture += t.rainBoost * 0.35;
@@ -70,7 +88,7 @@ export function recalculateClimate(cells: readonly TileCell[], tiles: TileState[
 }
 
 /**
- * Applies a temporary rain moisture boost to a tile (e.g. when a rain cloud passes over).
+ * Applies a temporary rain moisture boost to a tile (e.g. when a rain cloud or Raincaller passes over).
  */
 export function applyRainBoost(tiles: TileState[], tileId: number, amount = 0.65): void {
   const tile = tiles[tileId];
@@ -79,7 +97,7 @@ export function applyRainBoost(tiles: TileState[], tileId: number, amount = 0.65
 }
 
 /**
- * Exponentially/linearly decays rainBoost on all tiles.
+ * Linearly decays rainBoost on all tiles.
  * Returns true if any tile's rainBoost changed.
  */
 export function decayRainBoost(tiles: TileState[], dtSeconds: number, decayRate = 0.08): boolean {
@@ -95,6 +113,50 @@ export function decayRainBoost(tiles: TileState[], dtSeconds: number, decayRate 
     }
   }
   return changed;
+}
+
+/**
+ * Computes population contributed by a single tile for Tile Inspector and planetary stats.
+ */
+export function calculateTilePopulation(tile: TileState): number {
+  if (!tile.biome) return 0;
+  switch (tile.biome) {
+    case 'village':
+      if (tile.evolution === 'prosperous_hamlet') return 180;
+      if (tile.evolution === 'harbor') return 160;
+      return 70;
+    case 'windmill':
+      return 25;
+    case 'observatory':
+      return tile.evolution === 'stargazer_spire' ? 60 : 30;
+    case 'sanctuary':
+      if (tile.evolution === 'sky_temple') return 85;
+      if (tile.evolution === 'coral_sanctuary') return 65;
+      return 35;
+    case 'meadow':
+      if (tile.evolution === 'golden_wheat') return 30;
+      if (tile.evolution === 'wildflower_valley') return 15;
+      return 8;
+    case 'desert':
+      return tile.evolution === 'emerald_oasis' ? 45 : 0;
+    case 'forest':
+      return tile.evolution === 'ancient_canopy' ? 18 : 6;
+    case 'volcano':
+      return tile.evolution === 'caldera_lagoon' ? 20 : 0;
+    default:
+      return 0;
+  }
+}
+
+/**
+ * Computes total planetary population across all placed tiles.
+ */
+export function calculatePopulation(tiles: readonly TileState[]): number {
+  let total = 0;
+  for (let i = 0; i < tiles.length; i++) {
+    total += calculateTilePopulation(tiles[i]);
+  }
+  return total;
 }
 
 /**
@@ -118,34 +180,50 @@ export function calculateBiodiversity(tiles: readonly TileState[]): number {
 
   if (placed === 0) return 0;
 
-  const biomeRatio = biomes.size / ALL_BIOMES.length; // up to 60 pts
-  const evoRatio = Math.min(1, evolutions.size / 6); // up to 40 pts
-  return Math.round(clamp01(biomeRatio * 0.6 + evoRatio * 0.4) * 100);
+  const biomeRatio = biomes.size / ALL_BIOMES.length; // up to 55 pts
+  const evoRatio = Math.min(1, evolutions.size / 7); // up to 45 pts
+  return Math.round(clamp01(biomeRatio * 0.55 + evoRatio * 0.45) * 100);
 }
 
 /**
- * Computes overall Planetary Harmony (0..100), driving Era Wonder unlocks at 25/50/75/100%.
+ * Computes overall Planetary Harmony (0..100), driving Era progression and Era Wonders.
+ * Factors in Sanctuary harmony boosts, Volcano evolutions, Stargazer Spires, biodiversity,
+ * wishes completed, and bonus harmony from Raincaller activations.
  */
-export function calculateHarmony(tiles: readonly TileState[], wishesCompleted: number): number {
+export function calculateHarmony(
+  tiles: readonly TileState[],
+  wishesCompleted: number,
+  bonusHarmony = 0,
+): number {
   let placed = 0;
   let evolvedCount = 0;
   let spireCount = 0;
+  let sanctuaryBonus = 0;
 
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i];
     if (t.biome !== null) placed++;
     if (t.evolution !== 'none') evolvedCount++;
-    if (t.evolution === 'stargazer_spire') spireCount++;
+    if (t.evolution === 'stargazer_spire' || t.evolution === 'magma_spire') spireCount++;
+    if (t.biome === 'sanctuary') {
+      sanctuaryBonus += t.evolution === 'sky_temple' ? 6 : t.evolution === 'coral_sanctuary' ? 5 : 3;
+    }
   }
 
   if (placed === 0) return 0;
 
   const biodiversity = calculateBiodiversity(tiles);
-  const coverageScore = Math.min(28, (placed / tiles.length) * 38);
+  const coverageScore = Math.min(26, (placed / tiles.length) * 36);
   const evolutionScore = Math.min(34, evolvedCount * 2.4);
-  const spireBonus = Math.min(15, spireCount * 5);
+  const spireScore = Math.min(15, spireCount * 5);
+  const sanctuaryScore = Math.min(14, sanctuaryBonus);
   const bioScore = biodiversity * 0.18;
   const wishScore = Math.min(32, wishesCompleted * 8);
 
-  return Math.min(100, Math.round(coverageScore + evolutionScore + spireBonus + bioScore + wishScore));
+  return Math.min(
+    100,
+    Math.round(
+      coverageScore + evolutionScore + spireScore + sanctuaryScore + bioScore + wishScore + bonusHarmony,
+    ),
+  );
 }

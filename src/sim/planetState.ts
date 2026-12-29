@@ -1,29 +1,53 @@
 import { mulberry32, PLANET_GRID } from '../math/geodesic';
+import { getTilesWithinSteps } from '../math/spherical';
+import { generateStarterTerrain, getDailySeed } from './archetypes';
+import { getBlessing, hasBlessing, rollBlessingChoices } from './blessings';
 import {
   applyRainBoost,
   calculateBiodiversity,
   calculateHarmony,
+  calculatePopulation,
+  calculateTilePopulation,
   decayRainBoost,
   recalculateClimate,
 } from './climate';
-import { previewPlacement, recalculateEvolutions } from './synergy';
+import {
+  BIOME_LABELS,
+  EVOLUTION_LABELS,
+  getEvolutionHint,
+  getTileSynergyLinks,
+  previewPlacement,
+  recalculateEvolutions,
+} from './synergy';
 import {
   ALL_BIOMES,
+  ALL_EVOLUTIONS,
+  type ActivePowerState,
   type BiomeType,
+  type BlessingId,
+  type CodexProgress,
+  type CosmeticThemeId,
+  type DiscoveredEvolution,
+  type EraInfo,
   type EraWonder,
   type EvolutionState,
+  type FlowState,
   type GameMode,
   type PlacementPreview,
+  type PlanetArchetype,
+  type PlanetBlessing,
   type PlanetEvent,
   type PlanetSnapshot,
   type PlanetStats,
   type SavedPlanet,
   type SavedTileEntry,
+  type ThemeUnlockInfo,
   type TileCell,
+  type TileInspection,
   type TileState,
   type WorldWish,
 } from './types';
-import { evaluateWishes, generateWish } from './wishes';
+import { evaluateWishes, generateWish, getWishRewardTiles } from './wishes';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -33,10 +57,48 @@ export interface StorageLike {
 
 const ACTIVE_STORAGE_KEY = 'orbita_active_planet_v1';
 const GALLERY_STORAGE_KEY = 'orbita_gallery_v1';
+const META_STORAGE_KEY = 'orbita_meta_v2';
 const INITIAL_VOYAGE_TILES = 36;
 const HAND_SIZE = 3;
 const MAX_ACTIVE_WISHES = 2;
 const MAX_UNDO_DEPTH = 30;
+
+const FLOW_MULTIPLIERS = [1.0, 1.5, 2.0, 3.0, 5.0] as const;
+
+const ERA_DEFS: readonly EraInfo[] = [
+  { era: 1, numeral: 'I', name: 'Dawn Era', nextThreshold: 20 },
+  { era: 2, numeral: 'II', name: 'Verdant Era', nextThreshold: 45 },
+  { era: 3, numeral: 'III', name: 'Golden Era', nextThreshold: 70 },
+  { era: 4, numeral: 'IV', name: 'Astral Era', nextThreshold: 95 },
+  { era: 5, numeral: 'V', name: 'Eternal Era', nextThreshold: null },
+] as const;
+
+const THEME_DEFS: readonly Omit<ThemeUnlockInfo, 'unlocked'>[] = [
+  {
+    id: 'classic',
+    name: 'Storybook Classic',
+    description: 'Sunlit emerald meadows, turquoise lagoons, and warm terracotta roofs.',
+    requiredStars: 0,
+  },
+  {
+    id: 'sakura',
+    name: 'Sakura Spring',
+    description: 'Blossom-pink canopies, pastel coastal waters, and soft dawn skies.',
+    requiredStars: 1,
+  },
+  {
+    id: 'autumn',
+    name: 'Autumn Amber',
+    description: 'Crimson maples, golden harvest fields, and crisp amber twilight.',
+    requiredStars: 3,
+  },
+  {
+    id: 'biolume',
+    name: 'Starlight Biolume',
+    description: 'Luminous cyan reefs, glowing astral flora, and deep cosmic contrast.',
+    requiredStars: 6,
+  },
+] as const;
 
 const PLANET_NAME_PREFIXES = [
   'Aurelia',
@@ -56,14 +118,16 @@ const PLANET_NAME_PREFIXES = [
 const PLANET_NAME_NUMERALS = ['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'IX', 'Prime'] as const;
 
 const BIOME_WEIGHTS: readonly { biome: BiomeType; weight: number }[] = [
-  { biome: 'ocean', weight: 19 },
-  { biome: 'meadow', weight: 19 },
-  { biome: 'forest', weight: 18 },
-  { biome: 'village', weight: 13 },
-  { biome: 'mountain', weight: 11 },
+  { biome: 'ocean', weight: 17 },
+  { biome: 'meadow', weight: 17 },
+  { biome: 'forest', weight: 16 },
+  { biome: 'village', weight: 12 },
+  { biome: 'mountain', weight: 10 },
   { biome: 'windmill', weight: 8 },
-  { biome: 'desert', weight: 7 },
+  { biome: 'desert', weight: 6 },
   { biome: 'observatory', weight: 5 },
+  { biome: 'volcano', weight: 5 },
+  { biome: 'sanctuary', weight: 4 },
 ];
 
 const TOTAL_BIOME_WEIGHT = BIOME_WEIGHTS.reduce((sum, entry) => sum + entry.weight, 0);
@@ -108,6 +172,13 @@ export function generatePlanetName(seed: number): string {
   return `${prefix} ${numeral}`;
 }
 
+export function calculateMasteryStars(harmony: number, score: number): number {
+  if (harmony >= 85 || score >= 1400) return 3;
+  if (harmony >= 55 || score >= 750) return 2;
+  if (harmony >= 25 || score >= 300) return 1;
+  return 0;
+}
+
 function drawWeightedBiome(rng: () => number): BiomeType {
   let roll = rng() * TOTAL_BIOME_WEIGHT;
   for (const entry of BIOME_WEIGHTS) {
@@ -115,6 +186,37 @@ function drawWeightedBiome(rng: () => number): BiomeType {
     if (roll <= 0) return entry.biome;
   }
   return 'meadow';
+}
+
+function computeFlowState(flowPoints: number, comboStreak: number): FlowState {
+  let level = 0;
+  let charge = 0;
+  if (flowPoints >= 8) {
+    level = 4;
+    charge = 1;
+  } else if (flowPoints >= 5) {
+    level = 3;
+    charge = (flowPoints - 5) / 3;
+  } else if (flowPoints >= 3) {
+    level = 2;
+    charge = (flowPoints - 3) / 2;
+  } else if (flowPoints >= 1) {
+    level = 1;
+    charge = (flowPoints - 1) / 2;
+  }
+  return {
+    level,
+    multiplier: FLOW_MULTIPLIERS[level],
+    streak: comboStreak,
+    charge,
+  };
+}
+
+interface PersistedMetaState {
+  discoveredEvolutions: DiscoveredEvolution[];
+  totalStars: number;
+  planetsCompleted: number;
+  selectedTheme: CosmeticThemeId;
 }
 
 interface UndoEntry {
@@ -128,6 +230,13 @@ interface UndoEntry {
   score: number;
   wishesCompleted: number;
   comboStreak: number;
+  flowPoints: number;
+  era: number;
+  ownedBlessings: BlessingId[];
+  pendingBlessingDraft: PlanetBlessing[] | null;
+  raincallerCharge: number;
+  raincallerUses: number;
+  raincallerHarmonyBonus: number;
   turn: number;
   isComplete: boolean;
 }
@@ -136,12 +245,21 @@ interface PersistedActiveState {
   seed: number;
   planetId: string;
   planetName: string;
+  archetype?: PlanetArchetype;
+  dailyDateKey?: string | null;
   createdAt: number;
   mode: GameMode;
   turn: number;
   score: number;
   wishesCompleted: number;
   comboStreak: number;
+  flowPoints?: number;
+  era?: number;
+  ownedBlessings?: BlessingId[];
+  pendingBlessingDraft?: BlessingId[] | null;
+  raincallerCharge?: number;
+  raincallerUses?: number;
+  raincallerHarmonyBonus?: number;
   hand: BiomeType[];
   selectedHandIndex: number;
   holdSlot: BiomeType | null;
@@ -154,6 +272,8 @@ interface PersistedActiveState {
 export interface PlanetStateOptions {
   seed?: number;
   mode?: GameMode;
+  archetype?: PlanetArchetype;
+  starterTerrain?: boolean;
   cells?: readonly TileCell[];
   storage?: StorageLike | null;
   autoLoad?: boolean;
@@ -169,6 +289,8 @@ export class PlanetState {
   private seed = 1;
   private planetId = '';
   private planetName = '';
+  private archetype: PlanetArchetype = 'archipelago';
+  private dailyDateKey: string | null = null;
   private createdAt = Date.now();
   private rng: () => number = mulberry32(1);
   private mode: GameMode = 'voyage';
@@ -176,8 +298,16 @@ export class PlanetState {
   private score = 0;
   private wishesCompleted = 0;
   private comboStreak = 0;
+  private flowPoints = 0;
+  private era = 1;
+  private ownedBlessings: BlessingId[] = [];
+  private pendingBlessingDraft: PlanetBlessing[] | null = null;
+  private raincallerCharge = 0;
+  private raincallerUses = 0;
+  private raincallerHarmonyBonus = 0;
   private wishCounter = 0;
   private isComplete = false;
+  private completionRecorded = false;
 
   private tiles: TileState[] = [];
   private hand: BiomeType[] = [];
@@ -190,6 +320,12 @@ export class PlanetState {
   private undoStack: UndoEntry[] = [];
   private lastEvent: PlanetEvent | null = null;
 
+  // Persistent meta progression (Codex, Mastery Stars, Cosmetic Themes)
+  private discoveredEvolutions = new Set<DiscoveredEvolution>();
+  private totalStars = 0;
+  private planetsCompleted = 0;
+  private selectedTheme: CosmeticThemeId = 'classic';
+
   constructor(options: PlanetStateOptions = {}) {
     this.cells = options.cells ?? PLANET_GRID;
     this.storage =
@@ -199,26 +335,71 @@ export class PlanetState {
           ? globalThis.localStorage
           : null;
 
+    this.loadMetaProgress();
+
     if (options.autoLoad && this.loadActivePlanet()) {
       return;
     }
 
-    this.initFreshPlanet(options.seed ?? Math.floor(Date.now() % 1_000_000_000), options.mode ?? 'voyage');
+    const useStarter =
+      options.starterTerrain !== undefined
+        ? options.starterTerrain
+        : options.archetype !== undefined;
+
+    this.initFreshPlanet({
+      seed: options.seed,
+      mode: options.mode ?? 'voyage',
+      archetype: options.archetype ?? 'archipelago',
+      starterTerrain: useStarter,
+    });
   }
 
-  private initFreshPlanet(seed: number, mode: GameMode): void {
-    this.seed = seed >>> 0;
+  private initFreshPlanet(config: {
+    seed?: number;
+    mode: GameMode;
+    archetype: PlanetArchetype;
+    starterTerrain: boolean;
+  }): void {
+    let resolvedSeed = config.seed;
+    let dateKey: string | null = null;
+
+    if (config.archetype === 'daily') {
+      const daily = getDailySeed();
+      dateKey = daily.dateKey;
+      if (resolvedSeed === undefined) {
+        resolvedSeed = daily.seed;
+      }
+    }
+
+    if (resolvedSeed === undefined) {
+      resolvedSeed = Math.floor(Date.now() % 1_000_000_000);
+    }
+
+    this.seed = resolvedSeed >>> 0;
+    this.archetype = config.archetype;
+    this.dailyDateKey = dateKey;
     this.planetId = `planet_${this.seed}_${Date.now()}`;
-    this.planetName = generatePlanetName(this.seed);
+    this.planetName =
+      config.archetype === 'daily' && dateKey
+        ? `Daily ${dateKey}`
+        : generatePlanetName(this.seed);
     this.createdAt = Date.now();
     this.rng = mulberry32(this.seed);
-    this.mode = mode;
+    this.mode = config.mode;
     this.turn = 0;
     this.score = 0;
     this.wishesCompleted = 0;
     this.comboStreak = 0;
+    this.flowPoints = 0;
+    this.era = 1;
+    this.ownedBlessings = [];
+    this.pendingBlessingDraft = null;
+    this.raincallerCharge = 0;
+    this.raincallerUses = 0;
+    this.raincallerHarmonyBonus = 0;
     this.wishCounter = 0;
     this.isComplete = false;
+    this.completionRecorded = false;
     this.selectedHandIndex = 0;
     this.selectedSandboxBiome = 'meadow';
     this.holdSlot = null;
@@ -235,6 +416,19 @@ export class PlanetState {
       placedTurn: -1,
     }));
 
+    // Optional procedural primeval starter terrain (14-18 sculpted natural tiles)
+    if (config.starterTerrain) {
+      const starters = generateStarterTerrain(this.cells, this.archetype, this.seed);
+      for (const s of starters) {
+        const tile = this.tiles[s.tileId];
+        if (tile) {
+          tile.biome = s.biome;
+          tile.placedTurn = 0;
+        }
+      }
+      recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
+    }
+
     // Build initial Voyage deck of 36 tiles (3 drawn into hand + 33 in deck)
     this.deck = [];
     for (let i = 0; i < INITIAL_VOYAGE_TILES; i++) {
@@ -249,7 +443,7 @@ export class PlanetState {
     const firstWish = generateWish(this.cells, this.tiles, this.wishes, this.rng, ++this.wishCounter);
     if (firstWish) this.wishes.push(firstWish);
 
-    this.lastEvent = { type: 'planet_reset', seed: this.seed };
+    this.lastEvent = { type: 'planet_reset', seed: this.seed, archetype: this.archetype };
   }
 
   private refillHand(): void {
@@ -274,6 +468,13 @@ export class PlanetState {
       score: this.score,
       wishesCompleted: this.wishesCompleted,
       comboStreak: this.comboStreak,
+      flowPoints: this.flowPoints,
+      era: this.era,
+      ownedBlessings: [...this.ownedBlessings],
+      pendingBlessingDraft: this.pendingBlessingDraft ? [...this.pendingBlessingDraft] : null,
+      raincallerCharge: this.raincallerCharge,
+      raincallerUses: this.raincallerUses,
+      raincallerHarmonyBonus: this.raincallerHarmonyBonus,
       turn: this.turn,
       isComplete: this.isComplete,
     });
@@ -354,13 +555,50 @@ export class PlanetState {
   previewTile(tileId: number, biomeOverride?: BiomeType | null): PlacementPreview {
     const biome = biomeOverride !== undefined ? biomeOverride : this.getActiveBiome();
     const allowOverwrite = this.mode === 'sandbox';
-    return previewPlacement(this.cells, this.tiles, tileId, biome, allowOverwrite);
+    return previewPlacement(
+      this.cells,
+      this.tiles,
+      tileId,
+      biome,
+      allowOverwrite,
+      this.ownedBlessings,
+    );
+  }
+
+  inspectTile(tileId: number): TileInspection | null {
+    const cell = this.cells[tileId];
+    const tile = this.tiles[tileId];
+    if (!cell || !tile) return null;
+
+    return {
+      tileId,
+      biome: tile.biome,
+      biomeLabel: tile.biome ? BIOME_LABELS[tile.biome] : 'Uncharted Tile',
+      evolution: tile.evolution,
+      evolutionLabel: EVOLUTION_LABELS[tile.evolution],
+      isPentagon: cell.isPentagon,
+      climateZone: cell.climateZone,
+      temperature: tile.temperature,
+      moisture: tile.moisture,
+      rainBoost: tile.rainBoost,
+      population: calculateTilePopulation(tile),
+      synergyLinks: getTileSynergyLinks(this.cells, this.tiles, tileId, this.ownedBlessings),
+      nextEvolutionHint: getEvolutionHint(this.cells, this.tiles, tileId, this.ownedBlessings),
+      placedTurn: tile.placedTurn,
+    };
   }
 
   placeTile(tileId: number, biomeOverride?: BiomeType | null): PlacementPreview | null {
     const biome = biomeOverride !== undefined ? biomeOverride : this.getActiveBiome();
     const allowOverwrite = this.mode === 'sandbox';
-    const preview = previewPlacement(this.cells, this.tiles, tileId, biome, allowOverwrite);
+    const preview = previewPlacement(
+      this.cells,
+      this.tiles,
+      tileId,
+      biome,
+      allowOverwrite,
+      this.ownedBlessings,
+    );
     if (!preview.valid) return null;
 
     this.pushUndoSnapshot();
@@ -372,7 +610,7 @@ export class PlanetState {
       tile.biome = null;
       tile.evolution = 'none';
       tile.placedTurn = -1;
-      recalculateEvolutions(this.cells, this.tiles);
+      recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
       recalculateClimate(this.cells, this.tiles);
       this.lastEvent = { type: 'tile_erased', tileId };
       this.saveActivePlanet();
@@ -383,22 +621,69 @@ export class PlanetState {
     tile.biome = biome;
     tile.placedTurn = this.turn;
 
-    // Consume from hand in Voyage mode (only if not using an explicit test override or hand matches)
+    // Geothermal Bloom blessing: Volcano turns adjacent Deserts into Meadows
+    if (biome === 'volcano' && hasBlessing(this.ownedBlessings, 'geothermal_bloom')) {
+      for (const nbId of this.cells[tileId].neighbors) {
+        if (this.tiles[nbId].biome === 'desert') {
+          this.tiles[nbId].biome = 'meadow';
+        }
+      }
+    }
+
+    // Consume from hand in Voyage mode (only if not using an explicit test override)
     if (this.mode === 'voyage' && biomeOverride === undefined && this.hand.length > 0) {
       this.hand.splice(this.selectedHandIndex, 1);
       this.refillHand();
     }
 
-    const evolutions = recalculateEvolutions(this.cells, this.tiles);
-    recalculateClimate(this.cells, this.tiles);
-
-    if (preview.synergyPoints > 0 || evolutions.length > 0) {
-      this.comboStreak++;
-    } else {
-      this.comboStreak = 0;
+    // Ley Resonance blessing: Pentagon tiles grant +2 bonus deck tiles
+    if (this.cells[tileId].isPentagon && hasBlessing(this.ownedBlessings, 'ley_resonance')) {
+      for (let i = 0; i < 2; i++) {
+        this.deck.push(drawWeightedBiome(this.rng));
+      }
+      this.refillHand();
     }
 
-    this.score += preview.totalPoints;
+    const evolutions = recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
+    recalculateClimate(this.cells, this.tiles);
+
+    // Record newly triggered evolutions in the persistent Evolution Codex
+    let codexUpdated = false;
+    for (const evo of evolutions) {
+      if (evo.to !== 'none' && !this.discoveredEvolutions.has(evo.to)) {
+        this.discoveredEvolutions.add(evo.to);
+        codexUpdated = true;
+      }
+    }
+    if (codexUpdated) {
+      this.saveMetaProgress();
+    }
+
+    // Update Flow Combo multiplier
+    const isSynergistic =
+      preview.totalPoints >= 25 || evolutions.length > 0 || preview.synergyPoints >= 10;
+    if (isSynergistic) {
+      this.comboStreak++;
+      const step = hasBlessing(this.ownedBlessings, 'flow_mastery') ? 2 : 1;
+      this.flowPoints = Math.min(10, this.flowPoints + step);
+    } else {
+      this.comboStreak = 0;
+      if (hasBlessing(this.ownedBlessings, 'flow_mastery') && this.flowPoints >= 1) {
+        this.flowPoints = 1;
+      } else {
+        this.flowPoints = 0;
+      }
+    }
+
+    const flow = computeFlowState(this.flowPoints, this.comboStreak);
+    const awardedPoints = Math.round(preview.totalPoints * flow.multiplier);
+    this.score += awardedPoints;
+
+    // Charge Raincaller active power
+    const maxCharge = this.getRaincallerMaxCharge();
+    if (this.raincallerCharge < maxCharge) {
+      this.raincallerCharge = Math.min(maxCharge, this.raincallerCharge + 1);
+    }
 
     // Evaluate World Wishes
     const { activeWishes, newlyCompleted } = evaluateWishes(this.cells, this.tiles, this.wishes);
@@ -408,8 +693,9 @@ export class PlanetState {
       type: 'tile_placed',
       tileId,
       biome,
-      points: preview.totalPoints,
+      points: awardedPoints,
       combo: this.comboStreak,
+      flowMultiplier: flow.multiplier,
       evolutions,
       isPentagon: this.cells[tileId].isPentagon,
     };
@@ -417,7 +703,8 @@ export class PlanetState {
     for (const completedWish of newlyCompleted) {
       this.wishesCompleted++;
       this.score += completedWish.rewardHarmony * 5;
-      for (let i = 0; i < completedWish.rewardTiles; i++) {
+      const rewardTiles = getWishRewardTiles(completedWish, this.ownedBlessings);
+      for (let i = 0; i < rewardTiles; i++) {
         this.deck.push(drawWeightedBiome(this.rng));
       }
       this.refillHand();
@@ -433,14 +720,30 @@ export class PlanetState {
       if (nextWish) this.wishes.push(nextWish);
     }
 
-    // Check Era Wonder unlocks
-    const harmony = calculateHarmony(this.tiles, this.wishesCompleted);
+    // Check Era Wonder unlocks & Era I-V progression
+    const harmony = calculateHarmony(this.tiles, this.wishesCompleted, this.raincallerHarmonyBonus);
     for (let i = 0; i < this.wonders.length; i++) {
       const wonder = this.wonders[i];
       if (!wonder.unlocked && harmony >= wonder.threshold) {
         const unlockedWonder: EraWonder = { ...wonder, unlocked: true };
         this.wonders[i] = unlockedWonder;
         latestEvent = { type: 'wonder_unlocked', wonder: unlockedWonder };
+      }
+    }
+
+    // Era Up + 1-of-3 Planet Blessing Draft
+    const currentEraDef = this.getEraInfo();
+    if (
+      currentEraDef.nextThreshold !== null &&
+      this.pendingBlessingDraft === null &&
+      (harmony >= currentEraDef.nextThreshold ||
+        (this.mode === 'voyage' && this.turn > 0 && this.turn >= this.era * 12))
+    ) {
+      this.era = Math.min(5, this.era + 1);
+      const choices = rollBlessingChoices(this.ownedBlessings, this.rng, 3);
+      if (choices.length > 0) {
+        this.pendingBlessingDraft = choices;
+        latestEvent = { type: 'era_up', era: this.getEraInfo(), choices };
       }
     }
 
@@ -451,13 +754,94 @@ export class PlanetState {
       (placedCount >= this.cells.length || (this.mode === 'voyage' && this.getDeckRemaining() === 0))
     ) {
       this.isComplete = true;
-      latestEvent = { type: 'planet_completed', stats: this.computeStats() };
+      const finalStats = this.computeStats();
+      this.recordCompletionRewards(finalStats);
+      latestEvent = { type: 'planet_completed', stats: finalStats };
     }
 
     this.lastEvent = latestEvent;
     this.saveActivePlanet();
     this.emit();
     return preview;
+  }
+
+  /**
+   * Selects 1 of the 3 pending Era Blessings and immediately applies its effects.
+   */
+  chooseBlessing(id: BlessingId): boolean {
+    if (!this.pendingBlessingDraft) return false;
+    const chosen = this.pendingBlessingDraft.find((b) => b.id === id);
+    if (!chosen) return false;
+
+    if (!this.ownedBlessings.includes(id)) {
+      this.ownedBlessings.push(id);
+    }
+    this.pendingBlessingDraft = null;
+
+    // Immediately re-evaluate evolutions & climate with the new blessing
+    const evolutions = recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
+    let codexUpdated = false;
+    for (const evo of evolutions) {
+      if (evo.to !== 'none' && !this.discoveredEvolutions.has(evo.to)) {
+        this.discoveredEvolutions.add(evo.to);
+        codexUpdated = true;
+      }
+    }
+    if (codexUpdated) this.saveMetaProgress();
+
+    recalculateClimate(this.cells, this.tiles);
+
+    // Clamp raincaller charge if Monsoon Blessing lowered maxCharge
+    const maxCharge = this.getRaincallerMaxCharge();
+    if (this.raincallerCharge > maxCharge) {
+      this.raincallerCharge = maxCharge;
+    }
+
+    this.lastEvent = { type: 'blessing_chosen', blessing: chosen };
+    this.saveActivePlanet();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Triggers the rechargeable Raincaller power over `tileId` and its surrounding ring,
+   * boosting moisture, blooming dry tiles, and awarding bonus Harmony & Score.
+   */
+  triggerRaincaller(
+    tileId: number,
+  ): { affectedTileIds: number[]; harmonyBonus: number } | null {
+    const cell = this.cells[tileId];
+    if (!cell) return null;
+
+    const maxCharge = this.getRaincallerMaxCharge();
+    const isReady = this.raincallerCharge >= maxCharge;
+    if (!isReady && this.mode !== 'sandbox') return null;
+
+    const radius = hasBlessing(this.ownedBlessings, 'monsoon_blessing') ? 2 : 1;
+    const dists = getTilesWithinSteps(this.cells, tileId, radius);
+    const affectedTileIds = Array.from(dists.keys());
+
+    for (const id of affectedTileIds) {
+      applyRainBoost(this.tiles, id, 1.0);
+    }
+
+    recalculateClimate(this.cells, this.tiles);
+
+    const harmonyBonus = radius === 2 ? 6 : 4;
+    this.raincallerHarmonyBonus = Math.min(20, this.raincallerHarmonyBonus + harmonyBonus);
+    this.score += harmonyBonus * 10;
+    this.raincallerCharge = 0;
+    this.raincallerUses++;
+
+    this.lastEvent = {
+      type: 'raincaller_used',
+      tileId,
+      affectedTileIds,
+      harmonyBonus,
+    };
+    this.saveActivePlanet();
+    this.emit();
+    return { affectedTileIds, harmonyBonus };
   }
 
   undo(): boolean {
@@ -474,6 +858,13 @@ export class PlanetState {
     this.score = prev.score;
     this.wishesCompleted = prev.wishesCompleted;
     this.comboStreak = prev.comboStreak;
+    this.flowPoints = prev.flowPoints;
+    this.era = prev.era;
+    this.ownedBlessings = prev.ownedBlessings;
+    this.pendingBlessingDraft = prev.pendingBlessingDraft;
+    this.raincallerCharge = prev.raincallerCharge;
+    this.raincallerUses = prev.raincallerUses;
+    this.raincallerHarmonyBonus = prev.raincallerHarmonyBonus;
     this.turn = prev.turn;
     this.isComplete = prev.isComplete;
 
@@ -495,12 +886,98 @@ export class PlanetState {
     }
   }
 
-  newPlanet(options?: { seed?: number; mode?: GameMode }): void {
-    const nextSeed = options?.seed ?? Math.floor(Math.random() * 1_000_000_000);
+  newPlanet(options?: {
+    seed?: number;
+    mode?: GameMode;
+    archetype?: PlanetArchetype;
+    starterTerrain?: boolean;
+  }): void {
+    const nextArchetype = options?.archetype ?? 'archipelago';
     const nextMode = options?.mode ?? this.mode;
-    this.initFreshPlanet(nextSeed, nextMode);
+    const useStarter =
+      options?.starterTerrain !== undefined
+        ? options.starterTerrain
+        : options?.archetype !== undefined;
+
+    this.initFreshPlanet({
+      seed: options?.seed ?? (nextArchetype === 'daily' ? undefined : Math.floor(Math.random() * 1_000_000_000)),
+      mode: nextMode,
+      archetype: nextArchetype,
+      starterTerrain: useStarter,
+    });
     this.saveActivePlanet();
     this.emit();
+  }
+
+  getThemeUnlocks(): ThemeUnlockInfo[] {
+    return THEME_DEFS.map((def) => ({
+      ...def,
+      unlocked: this.totalStars >= def.requiredStars,
+    }));
+  }
+
+  setCosmeticTheme(theme: CosmeticThemeId): boolean {
+    const info = this.getThemeUnlocks().find((t) => t.id === theme);
+    if (!info || !info.unlocked) return false;
+    this.selectedTheme = theme;
+    this.saveMetaProgress();
+    this.lastEvent = { type: 'theme_changed', theme };
+    this.emit();
+    return true;
+  }
+
+  hasActiveSave(): boolean {
+    if (!this.storage) return false;
+    try {
+      return Boolean(this.storage.getItem(ACTIVE_STORAGE_KEY));
+    } catch {
+      return false;
+    }
+  }
+
+  private getRaincallerMaxCharge(): number {
+    return hasBlessing(this.ownedBlessings, 'monsoon_blessing') ? 4 : 6;
+  }
+
+  private getEraInfo(): EraInfo {
+    const idx = Math.max(0, Math.min(ERA_DEFS.length - 1, this.era - 1));
+    return ERA_DEFS[idx];
+  }
+
+  private getActivePowerState(): ActivePowerState {
+    const maxCharge = this.getRaincallerMaxCharge();
+    return {
+      id: 'raincaller',
+      name: 'Raincaller',
+      charge: Math.min(this.raincallerCharge, maxCharge),
+      maxCharge,
+      ready: this.raincallerCharge >= maxCharge || this.mode === 'sandbox',
+      usesCount: this.raincallerUses,
+    };
+  }
+
+  private getCodexProgress(): CodexProgress {
+    const unlockedThemes = this.getThemeUnlocks()
+      .filter((t) => t.unlocked)
+      .map((t) => t.id);
+
+    return {
+      discoveredEvolutions: Array.from(this.discoveredEvolutions),
+      totalEvolutions: ALL_EVOLUTIONS.length,
+      totalStars: this.totalStars,
+      planetsCompleted: this.planetsCompleted,
+      unlockedThemes,
+      selectedTheme: this.selectedTheme,
+    };
+  }
+
+  private recordCompletionRewards(stats: PlanetStats): void {
+    if (this.completionRecorded) return;
+    this.completionRecorded = true;
+    const earned = Math.max(1, stats.masteryStars);
+    this.totalStars += earned;
+    this.planetsCompleted++;
+    this.saveMetaProgress();
   }
 
   private countPlacedTiles(): number {
@@ -525,6 +1002,8 @@ export class PlanetState {
       village: 0,
       windmill: 0,
       observatory: 0,
+      volcano: 0,
+      sanctuary: 0,
     };
     const evolutionCounts: Partial<Record<EvolutionState, number>> = {};
     let tilesPlaced = 0;
@@ -540,23 +1019,35 @@ export class PlanetState {
       }
     }
 
+    const harmony = calculateHarmony(this.tiles, this.wishesCompleted, this.raincallerHarmonyBonus);
+    const flow = computeFlowState(this.flowPoints, this.comboStreak);
+
     return {
       score: this.score,
-      harmony: calculateHarmony(this.tiles, this.wishesCompleted),
+      harmony,
       tilesPlaced,
       totalTiles: this.cells.length,
       biodiversity: calculateBiodiversity(this.tiles),
+      population: calculatePopulation(this.tiles),
       wishesCompleted: this.wishesCompleted,
       comboStreak: this.comboStreak,
+      flowMultiplier: flow.multiplier,
+      era: this.era,
+      masteryStars: calculateMasteryStars(harmony, this.score),
       biomeCounts,
       evolutionCounts,
     };
   }
 
   getSnapshot(): PlanetSnapshot {
+    const flow = computeFlowState(this.flowPoints, this.comboStreak);
+    const blessings = this.ownedBlessings.map((id) => getBlessing(id));
+
     return {
       seed: this.seed,
       planetName: this.planetName,
+      archetype: this.archetype,
+      dailyDateKey: this.dailyDateKey,
       mode: this.mode,
       turn: this.turn,
       tiles: this.tiles.map((t) => ({ ...t })),
@@ -567,6 +1058,14 @@ export class PlanetState {
       deckRemaining: this.getDeckRemaining(),
       wishes: this.wishes.map((w) => ({ ...w })),
       wonders: this.wonders.map((w) => ({ ...w })),
+      era: this.getEraInfo(),
+      flow,
+      blessings,
+      activeBlessings: [...this.ownedBlessings],
+      pendingBlessingDraft: this.pendingBlessingDraft ? [...this.pendingBlessingDraft] : null,
+      activePower: this.getActivePowerState(),
+      codex: this.getCodexProgress(),
+      selectedTheme: this.selectedTheme,
       stats: this.computeStats(),
       canUndo: this.undoStack.length > 0,
       isComplete: this.isComplete,
@@ -588,18 +1087,76 @@ export class PlanetState {
     }
   }
 
+  private saveMetaProgress(): void {
+    if (!this.storage) return;
+    const payload: PersistedMetaState = {
+      discoveredEvolutions: Array.from(this.discoveredEvolutions),
+      totalStars: this.totalStars,
+      planetsCompleted: this.planetsCompleted,
+      selectedTheme: this.selectedTheme,
+    };
+    try {
+      this.storage.setItem(META_STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  private loadMetaProgress(): void {
+    if (!this.storage) return;
+    try {
+      const raw = this.storage.getItem(META_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<PersistedMetaState>;
+      if (Array.isArray(parsed.discoveredEvolutions)) {
+        for (const evo of parsed.discoveredEvolutions) {
+          if ((ALL_EVOLUTIONS as readonly string[]).includes(evo)) {
+            this.discoveredEvolutions.add(evo as DiscoveredEvolution);
+          }
+        }
+      }
+      if (typeof parsed.totalStars === 'number' && Number.isFinite(parsed.totalStars)) {
+        this.totalStars = Math.max(0, Math.floor(parsed.totalStars));
+      }
+      if (typeof parsed.planetsCompleted === 'number' && Number.isFinite(parsed.planetsCompleted)) {
+        this.planetsCompleted = Math.max(0, Math.floor(parsed.planetsCompleted));
+      }
+      if (
+        parsed.selectedTheme === 'classic' ||
+        parsed.selectedTheme === 'sakura' ||
+        parsed.selectedTheme === 'autumn' ||
+        parsed.selectedTheme === 'biolume'
+      ) {
+        this.selectedTheme = parsed.selectedTheme;
+      }
+    } catch {
+      // Ignore malformed storage
+    }
+  }
+
   saveActivePlanet(): void {
     if (!this.storage) return;
     const payload: PersistedActiveState = {
       seed: this.seed,
       planetId: this.planetId,
       planetName: this.planetName,
+      archetype: this.archetype,
+      dailyDateKey: this.dailyDateKey,
       createdAt: this.createdAt,
       mode: this.mode,
       turn: this.turn,
       score: this.score,
       wishesCompleted: this.wishesCompleted,
       comboStreak: this.comboStreak,
+      flowPoints: this.flowPoints,
+      era: this.era,
+      ownedBlessings: [...this.ownedBlessings],
+      pendingBlessingDraft: this.pendingBlessingDraft
+        ? this.pendingBlessingDraft.map((b) => b.id)
+        : null,
+      raincallerCharge: this.raincallerCharge,
+      raincallerUses: this.raincallerUses,
+      raincallerHarmonyBonus: this.raincallerHarmonyBonus,
       hand: [...this.hand],
       selectedHandIndex: this.selectedHandIndex,
       holdSlot: this.holdSlot,
@@ -629,6 +1186,8 @@ export class PlanetState {
       this.seed = (parsed.seed ?? 1) >>> 0;
       this.planetId = parsed.planetId || `planet_${this.seed}`;
       this.planetName = parsed.planetName || generatePlanetName(this.seed);
+      this.archetype = parsed.archetype ?? 'archipelago';
+      this.dailyDateKey = parsed.dailyDateKey ?? null;
       this.createdAt = parsed.createdAt || Date.now();
       this.rng = mulberry32(this.seed + (parsed.turn ?? 0));
       this.mode = parsed.mode === 'sandbox' ? 'sandbox' : 'voyage';
@@ -636,8 +1195,28 @@ export class PlanetState {
       this.score = parsed.score ?? 0;
       this.wishesCompleted = parsed.wishesCompleted ?? 0;
       this.comboStreak = parsed.comboStreak ?? 0;
+      this.flowPoints = parsed.flowPoints ?? 0;
+      this.era = Math.max(1, Math.min(5, parsed.era ?? 1));
+      this.ownedBlessings = Array.isArray(parsed.ownedBlessings)
+        ? parsed.ownedBlessings.filter((b): b is BlessingId => Boolean(getBlessing(b)))
+        : [];
+      this.pendingBlessingDraft = Array.isArray(parsed.pendingBlessingDraft)
+        ? parsed.pendingBlessingDraft
+            .map((id) => getBlessing(id))
+            .filter((b): b is PlanetBlessing => Boolean(b))
+        : null;
+      if (this.pendingBlessingDraft && this.pendingBlessingDraft.length === 0) {
+        this.pendingBlessingDraft = null;
+      }
+      this.raincallerCharge = parsed.raincallerCharge ?? 0;
+      this.raincallerUses = parsed.raincallerUses ?? 0;
+      this.raincallerHarmonyBonus = parsed.raincallerHarmonyBonus ?? 0;
+
       this.hand = Array.isArray(parsed.hand) ? parsed.hand.filter(isBiomeType) : [];
-      this.selectedHandIndex = Math.max(0, Math.min(parsed.selectedHandIndex ?? 0, Math.max(0, this.hand.length - 1)));
+      this.selectedHandIndex = Math.max(
+        0,
+        Math.min(parsed.selectedHandIndex ?? 0, Math.max(0, this.hand.length - 1)),
+      );
       this.holdSlot = parsed.holdSlot && isBiomeType(parsed.holdSlot) ? parsed.holdSlot : null;
       this.deck = Array.isArray(parsed.deck) ? parsed.deck.filter(isBiomeType) : [];
       this.wishes = Array.isArray(parsed.wishes) ? parsed.wishes : [];
@@ -666,12 +1245,13 @@ export class PlanetState {
         }
       }
 
-      recalculateEvolutions(this.cells, this.tiles);
+      recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
       recalculateClimate(this.cells, this.tiles);
 
       const placed = this.countPlacedTiles();
       this.isComplete =
         placed >= this.cells.length || (this.mode === 'voyage' && this.getDeckRemaining() === 0);
+      this.completionRecorded = this.isComplete;
       this.lastEvent = null;
       return true;
     } catch {
@@ -684,17 +1264,21 @@ export class PlanetState {
       this.planetName = customName.trim().slice(0, 32);
     }
 
+    const stats = this.computeStats();
     const entry: SavedPlanet = {
       id: this.planetId,
       name: this.planetName,
       seed: this.seed,
+      archetype: this.archetype,
       createdAt: this.createdAt,
       updatedAt: Date.now(),
       mode: this.mode,
-      stats: this.computeStats(),
+      stats,
       tiles: this.tiles
         .filter((t): t is TileState & { biome: BiomeType } => t.biome !== null)
         .map((t) => ({ id: t.id, biome: t.biome, placedTurn: t.placedTurn })),
+      blessings: [...this.ownedBlessings],
+      masteryStars: stats.masteryStars,
     };
 
     if (this.storage) {
@@ -729,6 +1313,8 @@ export class PlanetState {
     this.seed = saved.seed >>> 0;
     this.planetId = saved.id;
     this.planetName = saved.name;
+    this.archetype = saved.archetype ?? 'archipelago';
+    this.dailyDateKey = null;
     this.createdAt = saved.createdAt;
     this.rng = mulberry32(this.seed);
     this.mode = 'sandbox';
@@ -736,6 +1322,13 @@ export class PlanetState {
     this.score = saved.stats.score;
     this.wishesCompleted = saved.stats.wishesCompleted;
     this.comboStreak = 0;
+    this.flowPoints = 0;
+    this.era = saved.stats.era ?? 1;
+    this.ownedBlessings = Array.isArray(saved.blessings) ? [...saved.blessings] : [];
+    this.pendingBlessingDraft = null;
+    this.raincallerCharge = 0;
+    this.raincallerUses = 0;
+    this.raincallerHarmonyBonus = 0;
     this.undoStack = [];
     this.wishes = [];
     this.holdSlot = null;
@@ -759,7 +1352,7 @@ export class PlanetState {
       }
     }
 
-    recalculateEvolutions(this.cells, this.tiles);
+    recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
     recalculateClimate(this.cells, this.tiles);
 
     const harmony = calculateHarmony(this.tiles, this.wishesCompleted);
@@ -769,7 +1362,8 @@ export class PlanetState {
     }));
 
     this.isComplete = false;
-    this.lastEvent = { type: 'planet_reset', seed: this.seed };
+    this.completionRecorded = false;
+    this.lastEvent = { type: 'planet_reset', seed: this.seed, archetype: this.archetype };
     this.saveActivePlanet();
     this.emit();
     return true;
