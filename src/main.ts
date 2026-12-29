@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import './ui/styles.css';
 import { Soundscape } from './audio/soundscape';
-import { PlanetScene, type TimePreset } from './render/planetScene';
+import { PlanetScene, type GraphicsQuality, type TimePreset } from './render/planetScene';
 import { PlanetState } from './sim/planetState';
 import { EVOLUTION_RECIPES } from './sim/synergy';
 import type {
@@ -16,6 +16,7 @@ import type {
 import { exportPostcardPng, HudController } from './ui/hud';
 
 const QUICK_PLACE_STORAGE_KEY = 'orbita_quick_place_v1';
+const GRAPHICS_QUALITY_STORAGE_KEY = 'orbita_graphics_quality_v3';
 const WEATHER_ORDER: readonly WeatherMode[] = ['auto', 'clear', 'rain', 'aurora'];
 
 const TIME_PRESET_LABELS: Record<TimePreset, string> = {
@@ -41,6 +42,23 @@ function saveQuickPlacePref(enabled: boolean): void {
   }
 }
 
+function loadGraphicsQualityPref(): GraphicsQuality {
+  try {
+    const val = window.localStorage.getItem(GRAPHICS_QUALITY_STORAGE_KEY);
+    return val === 'eco' ? 'eco' : 'ultra';
+  } catch {
+    return 'ultra';
+  }
+}
+
+function saveGraphicsQualityPref(quality: GraphicsQuality): void {
+  try {
+    window.localStorage.setItem(GRAPHICS_QUALITY_STORAGE_KEY, quality);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function computeNightFactor(hour: number): number {
   const rad = ((hour - 12) / 12) * Math.PI;
   const raw = 0.5 - 0.5 * Math.cos(rad);
@@ -60,10 +78,25 @@ function bootstrap(): void {
   const state = new PlanetState({ autoLoad: true });
   const soundscape = new Soundscape();
   let quickPlace = loadQuickPlacePref();
+  let graphicsQuality = loadGraphicsQualityPref();
+  let ringManualOverride: boolean | null = null;
   let previewTileId: number | null = null;
   let inspectedTileId: number | null = null;
   let raincallerTargeting = false;
   let lastPostcardShownTurn = -1;
+  let draftTimerId: number | null = null;
+  let postcardTimerId: number | null = null;
+
+  const clearPendingModalTimers = (): void => {
+    if (draftTimerId !== null) {
+      window.clearTimeout(draftTimerId);
+      draftTimerId = null;
+    }
+    if (postcardTimerId !== null) {
+      window.clearTimeout(postcardTimerId);
+      postcardTimerId = null;
+    }
+  };
 
   // Unlock iOS Web Audio on first user gesture anywhere in the viewport
   const unlockAudioOnce = (): void => {
@@ -251,6 +284,19 @@ function bootstrap(): void {
         clearPreview();
         hud.showToast(enabled ? 'Quick Place enabled' : 'Preview-first enabled');
       },
+      onSetGraphicsQuality: (quality: GraphicsQuality) => {
+        graphicsQuality = quality;
+        saveGraphicsQualityPref(quality);
+        scene.setGraphicsQuality(quality);
+        hud.setGraphicsQuality(quality);
+      },
+      onToggleRing: () => {
+        const next = !scene.isRingEnabled();
+        ringManualOverride = next;
+        scene.setRingEnabled(next);
+        hud.setRingEnabled(next);
+        return next;
+      },
       onRenamePlanet: (name: string) => {
         state.setPlanetName(name);
       },
@@ -258,9 +304,13 @@ function bootstrap(): void {
         state.saveToGallery();
       },
       onLoadFromGallery: (planetId: string) => {
+        clearPendingModalTimers();
         clearPreview();
         clearInspector();
         setRaincallerMode(false);
+        hud.closeAllModals();
+        ringManualOverride = null;
+        lastPostcardShownTurn = -1;
         state.loadFromGallery(planetId);
       },
       onDeleteFromGallery: (planetId: string) => {
@@ -268,9 +318,12 @@ function bootstrap(): void {
       },
       onGetGallery: () => state.getGallery(),
       onNewPlanet: (archetype?: PlanetArchetype, mode?: GameMode) => {
+        clearPendingModalTimers();
         clearPreview();
         clearInspector();
         setRaincallerMode(false);
+        hud.closeAllModals();
+        ringManualOverride = null;
         scene.setAutoRotate(false);
         lastPostcardShownTurn = -1;
         state.newPlanet({
@@ -319,12 +372,22 @@ function bootstrap(): void {
       },
     },
     soundscape.isMuted(),
-    quickPlace
+    quickPlace,
+    graphicsQuality,
+    false
   );
+
+  const syncRingForSnapshot = (snapshot: PlanetSnapshot): void => {
+    const shouldEnable = ringManualOverride !== null ? ringManualOverride : snapshot.era.era >= 5;
+    if (scene.isRingEnabled() !== shouldEnable) {
+      scene.setRingEnabled(shouldEnable);
+    }
+    hud.setRingEnabled(shouldEnable);
+  };
 
   const handleSnapshot = (snapshot: PlanetSnapshot): void => {
     scene.syncSnapshot(snapshot);
-    scene.setCosmeticTheme(snapshot.selectedTheme);
+    syncRingForSnapshot(snapshot);
     hud.update(snapshot);
 
     // Refresh inspector if currently inspecting a tile
@@ -390,11 +453,19 @@ function bootstrap(): void {
         soundscape.playEraUp(ev.era.era);
         scene.triggerCameraPunch(0.85);
         hud.advanceTutorial(2);
-        hud.showToast(`✦ Era ${ev.era.numeral}: ${ev.era.name}`);
+        if (ev.era.era >= 5 && ringManualOverride === null) {
+          scene.setRingEnabled(true);
+          hud.setRingEnabled(true);
+          hud.showToast(`🪐 Era ${ev.era.numeral}: ${ev.era.name} — Planetary Rings Unlocked!`);
+        } else {
+          hud.showToast(`✦ Era ${ev.era.numeral}: ${ev.era.name}`);
+        }
         if (ev.choices.length > 0 && !hud.isTitleOpen()) {
-          window.setTimeout(() => {
+          if (draftTimerId !== null) window.clearTimeout(draftTimerId);
+          draftTimerId = window.setTimeout(() => {
+            draftTimerId = null;
             const latest = state.getSnapshot();
-            if (latest.pendingBlessingDraft && latest.pendingBlessingDraft.length > 0) {
+            if (latest.pendingBlessingDraft && latest.pendingBlessingDraft.length > 0 && !hud.isTitleOpen()) {
               hud.openBlessingDraft(latest.era, latest.pendingBlessingDraft);
             }
           }, 380);
@@ -430,15 +501,25 @@ function bootstrap(): void {
         soundscape.playPlanetComplete();
         if (lastPostcardShownTurn !== snapshot.turn) {
           lastPostcardShownTurn = snapshot.turn;
-          window.setTimeout(() => {
-            hud.openPostcard(state.getSnapshot());
+          if (postcardTimerId !== null) window.clearTimeout(postcardTimerId);
+          postcardTimerId = window.setTimeout(() => {
+            postcardTimerId = null;
+            const latest = state.getSnapshot();
+            if (latest.isComplete && !hud.isTitleOpen()) {
+              hud.openPostcard(latest);
+            }
           }, 650);
         }
         break;
       case 'planet_reset':
+        clearPendingModalTimers();
         clearPreview();
         clearInspector();
         setRaincallerMode(false);
+        hud.closeAllModals();
+        ringManualOverride = null;
+        lastPostcardShownTurn = -1;
+        syncRingForSnapshot(snapshot);
         hud.showToast(`New world: ${snapshot.planetName}`);
         break;
     }
@@ -446,12 +527,13 @@ function bootstrap(): void {
 
   // Initial sync + Live-Planet Title Screen over rotating globe
   const initialSnapshot = state.getSnapshot();
+  scene.setGraphicsQuality(graphicsQuality);
   scene.syncSnapshot(initialSnapshot);
-  scene.setCosmeticTheme(initialSnapshot.selectedTheme);
+  syncRingForSnapshot(initialSnapshot);
   scene.setAutoRotate(true);
   hud.update(initialSnapshot);
   hud.setTimeReadout(scene.getTimeOfDay(), scene.isAutoTime());
-  hud.openTitleScreen(initialSnapshot, state.hasActiveSave());
+  hud.openTitleScreen(initialSnapshot, state.hasActiveSave() && !initialSnapshot.isComplete);
 
   state.subscribe(handleSnapshot);
 

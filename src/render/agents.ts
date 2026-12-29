@@ -48,6 +48,16 @@ interface SailboatAgent {
   color: string;
 }
 
+interface LanternCartAgent {
+  fromTileId: number;
+  toTileId: number;
+  t: number;
+  direction: 1 | -1;
+  speed: number;
+  dir: THREE.Vector3;
+  heading: THREE.Vector3;
+}
+
 interface BalloonAgent {
   dir: THREE.Vector3;
   altitude: number;
@@ -103,47 +113,122 @@ interface FireflyAgent {
   vel: THREE.Vector3;
 }
 
-function createSailboatGeometry(): THREE.BufferGeometry {
-  // ~1.55x bigger, crisper storybook sailboat
-  const hull = new THREE.BoxGeometry(0.028, 0.015, 0.068);
-  hull.translate(0, 0.0075, 0);
-  const sail = new THREE.ConeGeometry(0.025, 0.066, 3);
-  sail.translate(0, 0.044, 0.003);
+interface SnowFlakeAgent {
+  tileId: number;
+  uOff: number;
+  vOff: number;
+  phase: number;
+  speed: number;
+  scale: number;
+}
 
-  const g1 = hull.toNonIndexed();
-  const g2 = sail.toNonIndexed();
-  hull.dispose();
-  sail.dispose();
+interface PollenMoteAgent {
+  originDir: THREE.Vector3;
+  tanU: THREE.Vector3;
+  tanV: THREE.Vector3;
+  baseRadius: number;
+  phase: number;
+  speed: number;
+  radiusSpread: number;
+}
 
-  const count = g1.attributes.position.count + g2.attributes.position.count;
-  const pos = new Float32Array(count * 3);
-  const norm = new Float32Array(count * 3);
-
-  pos.set(g1.attributes.position.array as Float32Array, 0);
-  pos.set(g2.attributes.position.array as Float32Array, g1.attributes.position.count * 3);
-  norm.set(g1.attributes.normal.array as Float32Array, 0);
-  norm.set(g2.attributes.normal.array as Float32Array, g1.attributes.normal.count * 3);
-
-  g1.dispose();
-  g2.dispose();
-
+function mergeSimpleGeos(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
+  const nonIndexed = geos.map((g) => (g.index ? g.toNonIndexed() : g));
+  let totalVerts = 0;
+  for (const g of nonIndexed) {
+    totalVerts += g.attributes.position.count;
+  }
+  const pos = new Float32Array(totalVerts * 3);
+  const norm = new Float32Array(totalVerts * 3);
+  let offset = 0;
+  for (let i = 0; i < nonIndexed.length; i++) {
+    const g = nonIndexed[i];
+    if (!g.attributes.normal) g.computeVertexNormals();
+    pos.set(g.attributes.position.array as Float32Array, offset * 3);
+    norm.set(g.attributes.normal.array as Float32Array, offset * 3);
+    offset += g.attributes.position.count;
+    if (g !== geos[i]) g.dispose();
+  }
   const merged = new THREE.BufferGeometry();
   merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   return merged;
 }
 
+function createSailboatGeometry(): THREE.BufferGeometry {
+  // Handcrafted sailboat with tapered hull, pointed bow, mast, and curved billowing sail
+  const hullMid = new THREE.BoxGeometry(0.028, 0.014, 0.05);
+  hullMid.translate(0, 0.007, -0.004);
+
+  const bow = new THREE.ConeGeometry(0.016, 0.028, 4);
+  bow.rotateX(Math.PI / 2);
+  bow.rotateZ(Math.PI / 4);
+  bow.scale(1.0, 0.56, 1.0);
+  bow.translate(0, 0.008, 0.032);
+
+  const mast = new THREE.CylinderGeometry(0.0022, 0.0028, 0.072, 5);
+  mast.translate(0, 0.044, 0.004);
+
+  // Curved billowing mainsail (PlaneGeometry bent outward along +X/+Z like a wind-filled canvas)
+  const mainSail = new THREE.PlaneGeometry(0.036, 0.058, 3, 4);
+  const sp = mainSail.attributes.position;
+  for (let i = 0; i < sp.count; i++) {
+    const x = sp.getX(i); // -0.018 .. 0.018
+    const y = sp.getY(i); // -0.029 .. 0.029
+    const u = (x + 0.018) / 0.036; // 0..1
+    const v = (y + 0.029) / 0.058; // 0 bottom .. 1 top
+    // Taper sail width toward the top
+    const widthTaper = 1.0 - v * 0.62;
+    const zCoord = (x * widthTaper) * 1.15 - 0.006;
+    // Wind-filled belly bulge
+    const bulge = Math.sin(u * Math.PI) * Math.sin(v * Math.PI) * 0.014;
+    sp.setXYZ(i, bulge, 0.046 + y, zCoord);
+  }
+  mainSail.computeVertexNormals();
+
+  // Small forward jib sail
+  const jib = new THREE.ConeGeometry(0.012, 0.042, 3);
+  jib.scale(0.35, 1.0, 1.0);
+  jib.rotateX(-0.18);
+  jib.translate(0.003, 0.038, 0.022);
+
+  const merged = mergeSimpleGeos([hullMid, bow, mast, mainSail, jib]);
+  hullMid.dispose();
+  bow.dispose();
+  mast.dispose();
+  mainSail.dispose();
+  jib.dispose();
+  return merged;
+}
+
 function createBirdGeometry(): THREE.BufferGeometry {
-  // ~1.5x bigger crisp low-poly V-wing silhouette facing +Z
+  // Sleek low-poly bird with slender body + dual articulated swept wings (facing +Z)
+  // Outer vertices (|x| > 0.006) are animated up/down by the vertex wing-flap shader!
   const positions = new Float32Array([
-    // Left wing
-    0, 0, 0.022,
-    -0.036, 0.011, -0.009,
-    0, 0, -0.015,
-    // Right wing
-    0, 0, 0.022,
-    0, 0, -0.015,
-    0.036, 0.011, -0.009,
+    // Slender body wedge
+    0, 0.003, 0.024,
+    -0.005, 0, -0.016,
+    0.005, 0, -0.016,
+
+    // Left inner wing
+    -0.003, 0.001, 0.014,
+    -0.022, 0.004, 0.002,
+    -0.003, 0, -0.01,
+
+    // Left outer wingtip
+    -0.022, 0.004, 0.002,
+    -0.042, 0.009, -0.012,
+    -0.003, 0, -0.01,
+
+    // Right inner wing
+    0.003, 0.001, 0.014,
+    0.003, 0, -0.01,
+    0.022, 0.004, 0.002,
+
+    // Right outer wingtip
+    0.022, 0.004, 0.002,
+    0.003, 0, -0.01,
+    0.042, 0.009, -0.012,
   ]);
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -151,38 +236,35 @@ function createBirdGeometry(): THREE.BufferGeometry {
   return geo;
 }
 
+function createCartBodyGeometry(): THREE.BufferGeometry {
+  // Miniature wooden wagon cart with canopy frame facing +Z
+  const bed = new THREE.BoxGeometry(0.02, 0.012, 0.032);
+  bed.translate(0, 0.01, 0);
+  const canopy = new THREE.CylinderGeometry(0.01, 0.01, 0.024, 6, 1, false, 0, Math.PI);
+  canopy.rotateZ(Math.PI / 2);
+  canopy.rotateY(Math.PI / 2);
+  canopy.translate(0, 0.016, -0.002);
+
+  const merged = mergeSimpleGeos([bed, canopy]);
+  bed.dispose();
+  canopy.dispose();
+  return merged;
+}
+
 function createBalloonGeometry(): THREE.BufferGeometry {
-  // ~1.45x bigger storybook hot air balloon
   const env = new THREE.SphereGeometry(0.042, 8, 6);
   env.scale(0.92, 1.16, 0.92);
   env.translate(0, 0.064, 0);
   const basket = new THREE.BoxGeometry(0.018, 0.015, 0.018);
   basket.translate(0, 0.0075, 0);
 
-  const g1 = env.toNonIndexed();
-  const g2 = basket.toNonIndexed();
+  const merged = mergeSimpleGeos([env, basket]);
   env.dispose();
   basket.dispose();
-
-  const count = g1.attributes.position.count + g2.attributes.position.count;
-  const pos = new Float32Array(count * 3);
-  const norm = new Float32Array(count * 3);
-  pos.set(g1.attributes.position.array as Float32Array, 0);
-  pos.set(g2.attributes.position.array as Float32Array, g1.attributes.position.count * 3);
-  norm.set(g1.attributes.normal.array as Float32Array, 0);
-  norm.set(g2.attributes.normal.array as Float32Array, g1.attributes.normal.count * 3);
-
-  g1.dispose();
-  g2.dispose();
-
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   return merged;
 }
 
 function createDolphinGeometry(): THREE.BufferGeometry {
-  // Sleek low-poly leaping dolphin/whale silhouette facing +Z
   const body = new THREE.ConeGeometry(0.015, 0.062, 5);
   body.rotateX(Math.PI / 2);
   const tail = new THREE.ConeGeometry(0.016, 0.022, 3);
@@ -190,25 +272,9 @@ function createDolphinGeometry(): THREE.BufferGeometry {
   tail.scale(1.4, 0.4, 1.0);
   tail.translate(0, 0, -0.032);
 
-  const g1 = body.toNonIndexed();
-  const g2 = tail.toNonIndexed();
+  const merged = mergeSimpleGeos([body, tail]);
   body.dispose();
   tail.dispose();
-
-  const count = g1.attributes.position.count + g2.attributes.position.count;
-  const pos = new Float32Array(count * 3);
-  const norm = new Float32Array(count * 3);
-  pos.set(g1.attributes.position.array as Float32Array, 0);
-  pos.set(g2.attributes.position.array as Float32Array, g1.attributes.position.count * 3);
-  norm.set(g1.attributes.normal.array as Float32Array, 0);
-  norm.set(g2.attributes.normal.array as Float32Array, g1.attributes.normal.count * 3);
-
-  g1.dispose();
-  g2.dispose();
-
-  const merged = new THREE.BufferGeometry();
-  merged.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-  merged.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
   return merged;
 }
 
@@ -223,6 +289,8 @@ export class AgentSystem {
   private readonly cloudMesh: THREE.InstancedMesh;
   private readonly rainMesh: THREE.InstancedMesh;
   private readonly birdMesh: THREE.InstancedMesh;
+  private readonly birdFlapUniforms = { uTime: { value: 0 } };
+  private readonly birdPhaseAttr: THREE.InstancedBufferAttribute;
   private readonly boatMesh: THREE.InstancedMesh;
   private readonly rippleMesh: THREE.InstancedMesh;
   private readonly balloonMesh: THREE.InstancedMesh;
@@ -232,16 +300,27 @@ export class AgentSystem {
   private readonly emberMesh: THREE.InstancedMesh;
   private readonly dolphinMesh: THREE.InstancedMesh;
 
+  // v3 micro-life meshes
+  private readonly cartBodyMesh: THREE.InstancedMesh;
+  private readonly cartLanternMesh: THREE.InstancedMesh;
+  private readonly cartLanternMat: THREE.MeshStandardMaterial;
+  private readonly snowMesh: THREE.InstancedMesh;
+  private readonly pollenMesh: THREE.InstancedMesh;
+  private readonly pollenMat: THREE.MeshBasicMaterial;
+
   private clouds: CloudAgent[] = [];
   private storms: RaincallerStorm[] = [];
   private birds: BirdAgent[] = [];
   private boats: SailboatAgent[] = [];
+  private carts: LanternCartAgent[] = [];
   private balloons: BalloonAgent[] = [];
   private smoke: SmokeParticle[] = [];
   private embers: EmberParticle[] = [];
   private dolphins: LeapingDolphin[] = [];
   private ripples: RippleEffect[] = [];
   private fireflies: FireflyAgent[] = [];
+  private snowflakes: SnowFlakeAgent[] = [];
+  private pollenMotes: PollenMoteAgent[] = [];
 
   private villageTileIds: number[] = [];
   private canopyTileIds: number[] = [];
@@ -250,6 +329,8 @@ export class AgentSystem {
   private coralSanctuaryTileIds: number[] = [];
   private volcanoTileIds: number[] = [];
   private meadowTileIds: number[] = [];
+  private wildflowerTileIds: number[] = [];
+  private polarSnowTileIds: number[] = [];
 
   private smokeSpawnTimer = 0;
   private emberSpawnTimer = 0;
@@ -259,9 +340,12 @@ export class AgentSystem {
   private balloonWonderUnlocked = false;
   private forestHeartActive = false;
 
-  // Scratch objects
+  // Scratch objects (zero per-frame GC!)
   private readonly up = new THREE.Vector3(0, 1, 0);
+  private readonly fallbackRef = new THREE.Vector3(1, 0, 0);
+  private readonly defaultSunDir = new THREE.Vector3(0.7, 0.5, 0.5).normalize();
   private readonly tmpPos = new THREE.Vector3();
+  private readonly tmpPos2 = new THREE.Vector3();
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpFwd = new THREE.Vector3();
@@ -269,21 +353,25 @@ export class AgentSystem {
   private readonly tmpScale = new THREE.Vector3();
   private readonly tmpMat = new THREE.Matrix4();
   private readonly tmpColor = new THREE.Color();
+  private readonly tmpSunsetColor = new THREE.Color('#ff9d76');
+  private readonly tmpNightCloudColor = new THREE.Color('#5a6a94');
+  private readonly tmpDayCloudColor = new THREE.Color('#f7f9fc');
+  private readonly tmpRainCloudColor = new THREE.Color('#8e9db2');
 
   constructor(onRainOverTile?: (tileId: number) => void) {
     this.group.name = 'PlanetAgents';
     this.onRainOverTile = onRainOverTile;
 
-    // 1. Clouds (fluffy instanced puff clusters + Raincaller storm clouds)
-    const puffGeo = new THREE.DodecahedronGeometry(0.056, 0);
+    // 1. Multi-lobe sunset-tinted billowy clouds
+    const puffGeo = new THREE.IcosahedronGeometry(0.052, 1);
     const puffMat = new THREE.MeshStandardMaterial({
-      roughness: 0.92,
+      roughness: 0.9,
       metalness: 0.0,
       flatShading: true,
       transparent: true,
       opacity: 0.88,
     });
-    this.cloudMesh = this.makeInstanced(puffGeo, puffMat, 128);
+    this.cloudMesh = this.makeInstanced(puffGeo, puffMat, 192);
 
     // 2. Rain streaks
     const rainGeo = new THREE.CylinderGeometry(0.0026, 0.0026, 0.095, 4);
@@ -295,45 +383,71 @@ export class AgentSystem {
     });
     this.rainMesh = this.makeInstanced(rainGeo, rainMat, 180);
 
-    // 3. Flapping Bird Flocks (supports doubled flocks with forest_heart blessing)
+    // 3. Wing-Flapping Bird Flocks (vertex-animated dual-wing flap via onBeforeCompile!)
     const birdGeo = createBirdGeometry();
+    const maxBirds = 64;
+    const phaseArr = new Float32Array(maxBirds);
+    for (let i = 0; i < maxBirds; i++) phaseArr[i] = i * 1.37;
+    this.birdPhaseAttr = new THREE.InstancedBufferAttribute(phaseArr, 1);
+    birdGeo.setAttribute('aFlapPhase', this.birdPhaseAttr);
+
     const birdMat = new THREE.MeshStandardMaterial({
       color: '#fffcf5',
       emissive: '#fff4d6',
-      emissiveIntensity: 0.2,
-      roughness: 0.55,
+      emissiveIntensity: 0.22,
+      roughness: 0.5,
       side: THREE.DoubleSide,
       flatShading: true,
     });
-    this.birdMesh = this.makeInstanced(birdGeo, birdMat, 64);
+    birdMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uTime = this.birdFlapUniforms.uTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          attribute float aFlapPhase;
+          uniform float uTime;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float wingDist = max(0.0, abs(transformed.x) - 0.005);
+          float flapWave = sin(uTime * 13.5 + aFlapPhase);
+          transformed.y += flapWave * wingDist * 0.92;
+          transformed.x *= (1.0 - abs(flapWave) * 0.08 * step(0.006, abs(transformed.x)));`
+        );
+    };
+    this.birdMesh = this.makeInstanced(birdGeo, birdMat, maxBirds);
 
-    // 4. Pathfinding Sailboats (with colored sails!)
+    // 4. Pathfinding Sailboats with curved billowing sails
     const boatGeo = createSailboatGeometry();
     const boatMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.55,
+      roughness: 0.48,
+      metalness: 0.08,
+      side: THREE.DoubleSide,
       flatShading: true,
     });
     this.boatMesh = this.makeInstanced(boatGeo, boatMat, 16);
 
-    // 5. Sailboat Wake Rings & Deep-Ocean Whale / Dolphin Ripples
-    const rippleGeo = new THREE.RingGeometry(0.018, 0.029, 14);
+    // 5. Silky Multi-Ring Sailboat Wakes & Ocean Ripples
+    const rippleGeo = new THREE.RingGeometry(0.016, 0.026, 16);
     rippleGeo.rotateX(-Math.PI / 2);
     const rippleMat = new THREE.MeshBasicMaterial({
       color: '#e8faff',
       transparent: true,
-      opacity: 0.68,
+      opacity: 0.62,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
-    this.rippleMesh = this.makeInstanced(rippleGeo, rippleMat, 80);
+    this.rippleMesh = this.makeInstanced(rippleGeo, rippleMat, 120);
 
-    // 6. Hot Air Balloons (with warm night burner glow)
+    // 6. Hot Air Balloons (with warm HDR night burner glow)
     const balloonGeo = createBalloonGeometry();
     this.balloonMat = new THREE.MeshStandardMaterial({
-      roughness: 0.62,
+      roughness: 0.58,
       emissive: '#ff9e44',
-      emissiveIntensity: 0.12,
+      emissiveIntensity: 0.14,
       flatShading: true,
     });
     this.balloonMesh = this.makeInstanced(balloonGeo, this.balloonMat, 12);
@@ -374,11 +488,50 @@ export class AgentSystem {
     const dolphinGeo = createDolphinGeometry();
     const dolphinMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
-      roughness: 0.35,
-      metalness: 0.15,
+      roughness: 0.3,
+      metalness: 0.18,
       flatShading: true,
     });
     this.dolphinMesh = this.makeInstanced(dolphinGeo, dolphinMat, 24);
+
+    // 11. Tiny Lantern Carts gliding along connected village footpaths
+    const cartGeo = createCartBodyGeometry();
+    const cartMat = new THREE.MeshStandardMaterial({
+      color: '#b8834d',
+      roughness: 0.8,
+      flatShading: true,
+    });
+    this.cartBodyMesh = this.makeInstanced(cartGeo, cartMat, 24);
+
+    const cartLanternGeo = new THREE.OctahedronGeometry(0.0085, 0);
+    this.cartLanternMat = new THREE.MeshStandardMaterial({
+      color: '#ffefad',
+      emissive: '#ffaa30',
+      emissiveIntensity: 1.4,
+      roughness: 0.2,
+    });
+    this.cartLanternMesh = this.makeInstanced(cartLanternGeo, this.cartLanternMat, 24);
+
+    // 12. Gentle Polar Snow Flurries
+    const snowGeo = new THREE.OctahedronGeometry(0.0085, 0);
+    const snowMat = new THREE.MeshBasicMaterial({
+      color: '#eef8ff',
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+    });
+    this.snowMesh = this.makeInstanced(snowGeo, snowMat, 96);
+
+    // 13. Sunlit Golden Pollen Motes over Wildflower Valleys
+    const pollenGeo = new THREE.OctahedronGeometry(0.0075, 0);
+    this.pollenMat = new THREE.MeshBasicMaterial({
+      color: '#ffe888',
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.pollenMesh = this.makeInstanced(pollenGeo, this.pollenMat, 80);
 
     this.cloudMesh.setColorAt(0, new THREE.Color(0xffffff));
     this.balloonMesh.setColorAt(0, new THREE.Color(0xffffff));
@@ -409,11 +562,14 @@ export class AgentSystem {
       const r = Math.sqrt(Math.max(0.05, 1 - y * y));
       const dir = new THREE.Vector3(Math.cos(theta) * r, y, Math.sin(theta) * r).normalize();
 
+      // 6-lobe billowy cumulus cluster
       const puffs: [number, number, number, number][] = [
-        [0, 0, 0.01, 1.05],
-        [0.048, 0.012, -0.005, 0.8],
-        [-0.044, -0.01, -0.005, 0.78],
-        [0.012, 0.036, 0.0, 0.7],
+        [0, 0, 0.014, 1.12],
+        [0.048, 0.014, -0.002, 0.86],
+        [-0.046, -0.012, -0.003, 0.82],
+        [0.014, 0.038, 0.003, 0.76],
+        [-0.018, -0.034, -0.005, 0.7],
+        [0.022, -0.022, 0.006, 0.68],
       ];
 
       this.clouds.push({
@@ -433,6 +589,46 @@ export class AgentSystem {
     this.weatherMode = mode;
   }
 
+  /**
+   * Clears all world-specific agents, particles, wakes, storms, and timers
+   * so nothing from a previous planet leaks onto a new world.
+   */
+  public resetForNewWorld(): void {
+    this.storms = [];
+    this.birds = [];
+    this.boats = [];
+    this.carts = [];
+    this.balloons = [];
+    this.smoke = [];
+    this.embers = [];
+    this.dolphins = [];
+    this.ripples = [];
+    this.fireflies = [];
+    this.snowflakes = [];
+    this.pollenMotes = [];
+
+    this.smokeSpawnTimer = 0;
+    this.emberSpawnTimer = 0;
+    this.whaleTimer = 0;
+    this.dolphinTimer = 0;
+
+    this.rainMesh.count = 0;
+    this.birdMesh.count = 0;
+    this.boatMesh.count = 0;
+    this.rippleMesh.count = 0;
+    this.balloonMesh.count = 0;
+    this.smokeMesh.count = 0;
+    this.fireflyMesh.count = 0;
+    this.emberMesh.count = 0;
+    this.dolphinMesh.count = 0;
+    this.cartBodyMesh.count = 0;
+    this.cartLanternMesh.count = 0;
+    this.snowMesh.count = 0;
+    this.pollenMesh.count = 0;
+
+    this.initClouds();
+  }
+
   public syncWorld(
     tiles: readonly TileState[],
     wonders: readonly EraWonder[],
@@ -450,9 +646,21 @@ export class AgentSystem {
     this.coralSanctuaryTileIds = [];
     this.volcanoTileIds = [];
     this.meadowTileIds = [];
+    this.wildflowerTileIds = [];
+    this.polarSnowTileIds = [];
 
     for (let i = 0; i < tiles.length; i++) {
       const t = tiles[i];
+      const cell = this.cells[i];
+
+      if (
+        t.evolution === 'snow_peak' ||
+        t.evolution === 'glacial_spring' ||
+        (t.biome !== null && cell.climateZone === 'polar' && t.biome !== 'ocean' && t.biome !== 'volcano')
+      ) {
+        this.polarSnowTileIds.push(i);
+      }
+
       if (t.biome === 'village') {
         this.villageTileIds.push(i);
         if (t.evolution === 'harbor') this.harborTileIds.push(i);
@@ -466,18 +674,21 @@ export class AgentSystem {
         this.volcanoTileIds.push(i);
       } else if (t.biome === 'meadow') {
         this.meadowTileIds.push(i);
+        if (t.evolution === 'wildflower_valley') {
+          this.wildflowerTileIds.push(i);
+        }
       }
     }
 
     this.reconcileBirds();
     this.reconcileBoats();
+    this.reconcileLanternCarts();
     this.reconcileBalloons();
     this.reconcileAmbientFireflies();
+    this.reconcileSnowFlurries();
+    this.reconcilePollenMotes();
   }
 
-  /**
-   * Summons a dramatic Raincaller storm cloud + intense rain burst directly over a tile!
-   */
   public triggerRaincallerStorm(tileId: number): void {
     const cell = this.cells[tileId];
     if (!cell) return;
@@ -489,9 +700,6 @@ export class AgentSystem {
     });
   }
 
-  /**
-   * Releases a celebratory burst of golden fireflies over a tile (e.g. World Wish completed).
-   */
   public triggerWishCelebration(tileId: number): void {
     const cell = this.cells[tileId];
     if (!cell) return;
@@ -529,7 +737,6 @@ export class AgentSystem {
           ? 12
           : 0;
 
-    // Double bird flocks when the Forest Heart blessing is active!
     const targetCount = Math.min(60, this.forestHeartActive ? baseCount * 2 : baseCount);
 
     while (this.birds.length > targetCount) this.birds.pop();
@@ -551,15 +758,22 @@ export class AgentSystem {
         .multiplyScalar(0.24)
         .normalize();
 
+      const phase = rng() * Math.PI * 2;
+      const idx = this.birds.length;
+      if (idx < this.birdPhaseAttr.count) {
+        this.birdPhaseAttr.setX(idx, phase);
+      }
+
       this.birds.push({
         dir,
         vel,
         homeTileId,
         altitude: PLANET_RADIUS + 0.2 + rng() * 0.08,
-        phase: rng() * Math.PI * 2,
+        phase,
         migrateTimer: 6 + rng() * 10,
       });
     }
+    this.birdPhaseAttr.needsUpdate = true;
   }
 
   private reconcileBoats(): void {
@@ -628,6 +842,52 @@ export class AgentSystem {
     return loop;
   }
 
+  private reconcileLanternCarts(): void {
+    // Find connected Village <-> Village / Windmill footpath edges
+    const edges: [number, number][] = [];
+    for (let i = 0; i < this.villageTileIds.length; i++) {
+      const vId = this.villageTileIds[i];
+      const cell = this.cells[vId];
+      for (let k = 0; k < cell.neighbors.length; k++) {
+        const nbId = cell.neighbors[k];
+        const nbTile = this.tiles[nbId];
+        if (nbId > vId && nbTile && (nbTile.biome === 'village' || nbTile.biome === 'windmill')) {
+          edges.push([vId, nbId]);
+        }
+      }
+    }
+
+    const maxCarts = Math.min(20, edges.length);
+    const rng = mulberry32(edges.length * 613 + 29);
+    const nextCarts: LanternCartAgent[] = [];
+
+    for (let i = 0; i < maxCarts; i++) {
+      const [fromTileId, toTileId] = edges[i];
+      const a = this.cells[fromTileId];
+      const b = this.cells[toTileId];
+      const existing = this.carts[i];
+      const t = existing ? existing.t : rng();
+      const dir = new THREE.Vector3(a.center.x, a.center.y, a.center.z);
+      const heading = new THREE.Vector3(
+        b.center.x - a.center.x,
+        b.center.y - a.center.y,
+        b.center.z - a.center.z
+      ).normalize();
+
+      nextCarts.push({
+        fromTileId,
+        toTileId,
+        t,
+        direction: existing ? existing.direction : rng() < 0.5 ? 1 : -1,
+        speed: 0.22 + rng() * 0.1,
+        dir,
+        heading,
+      });
+    }
+
+    this.carts = nextCarts;
+  }
+
   private reconcileBalloons(): void {
     const targetCount = this.balloonWonderUnlocked
       ? Math.min(8, Math.max(2, this.villageTileIds.length))
@@ -691,23 +951,72 @@ export class AgentSystem {
     this.fireflies = [...ambient, ...bursts];
   }
 
-  public update(dt: number, elapsed: number, nightFactor: number): void {
+  private reconcileSnowFlurries(): void {
+    this.snowflakes = [];
+    if (this.polarSnowTileIds.length === 0) return;
+    const count = Math.min(92, this.polarSnowTileIds.length * 6);
+    const rng = mulberry32(this.polarSnowTileIds.length * 911 + 43);
+
+    for (let i = 0; i < count; i++) {
+      const tileId = this.polarSnowTileIds[i % this.polarSnowTileIds.length];
+      this.snowflakes.push({
+        tileId,
+        uOff: (rng() - 0.5) * 0.15,
+        vOff: (rng() - 0.5) * 0.15,
+        phase: rng(),
+        speed: 0.28 + rng() * 0.22,
+        scale: 0.65 + rng() * 0.55,
+      });
+    }
+  }
+
+  private reconcilePollenMotes(): void {
+    this.pollenMotes = [];
+    if (this.wildflowerTileIds.length === 0) return;
+    const count = Math.min(76, this.wildflowerTileIds.length * 8);
+    const rng = mulberry32(this.wildflowerTileIds.length * 733 + 11);
+
+    for (let i = 0; i < count; i++) {
+      const tileId = this.wildflowerTileIds[i % this.wildflowerTileIds.length];
+      const cell = this.cells[tileId];
+      const tile = this.tiles[tileId];
+      const baseRadius = PLANET_RADIUS + (tile ? getTileSurfaceHeight(tile, cell) : 0.04) + 0.03;
+
+      this.pollenMotes.push({
+        originDir: new THREE.Vector3(cell.center.x, cell.center.y, cell.center.z),
+        tanU: new THREE.Vector3(cell.tangentU.x, cell.tangentU.y, cell.tangentU.z),
+        tanV: new THREE.Vector3(cell.tangentV.x, cell.tangentV.y, cell.tangentV.z),
+        baseRadius,
+        phase: rng() * Math.PI * 2,
+        speed: 0.65 + rng() * 0.6,
+        radiusSpread: 0.025 + rng() * 0.065,
+      });
+    }
+  }
+
+  public update(dt: number, elapsed: number, nightFactor: number, sunDir?: THREE.Vector3): void {
     const clampedDt = Math.min(dt, 0.05);
+    const activeSun = sunDir ?? this.defaultSunDir;
 
-    this.balloonMat.emissiveIntensity = 0.08 + nightFactor * 0.55;
+    this.birdFlapUniforms.uTime.value = elapsed;
+    this.balloonMat.emissiveIntensity = 0.1 + nightFactor * 0.85;
+    this.cartLanternMat.emissiveIntensity = 0.45 + nightFactor * 2.1;
 
-    this.updateCloudsAndRain(clampedDt, elapsed);
+    this.updateCloudsAndRain(clampedDt, elapsed, activeSun);
     this.updateBirds(clampedDt, elapsed);
     this.updateBoats(clampedDt);
+    this.updateLanternCarts(clampedDt, elapsed);
     this.updateRipplesAndWhales(clampedDt);
     this.updateDolphins(clampedDt);
     this.updateBalloons(clampedDt, elapsed);
     this.updateChimneySmoke(clampedDt);
     this.updateVolcanoEmbers(clampedDt, nightFactor);
     this.updateFireflies(clampedDt, elapsed, nightFactor);
+    this.updateSnowFlurries(elapsed);
+    this.updatePollenMotes(elapsed, nightFactor);
   }
 
-  private updateCloudsAndRain(dt: number, elapsed: number): void {
+  private updateCloudsAndRain(dt: number, elapsed: number, sunDir: THREE.Vector3): void {
     let puffIdx = 0;
     let rainIdx = 0;
     const forceRain = this.weatherMode === 'rain';
@@ -741,12 +1050,24 @@ export class AgentSystem {
         }
       }
 
-      const ref = Math.abs(c.dir.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : this.up;
+      const ref = Math.abs(c.dir.y) > 0.92 ? this.fallbackRef : this.up;
       this.tmpRight.crossVectors(ref, c.dir).normalize();
       this.tmpFwd.crossVectors(c.dir, this.tmpRight).normalize();
       this.tmpQuat.setFromUnitVectors(this.up, c.dir);
 
-      const tint = c.isRaining ? '#98a6b8' : '#f7f9fc';
+      // Sunset terminator tinting: clouds along the day/night boundary catch warm coral-gold light!
+      const sunDot = c.dir.dot(sunDir);
+      const sunsetBand = Math.exp(-Math.pow((sunDot - 0.04) / 0.26, 2));
+      const nightBand = Math.max(0, Math.min(1, (-sunDot - 0.08) * 2.2));
+
+      this.tmpColor.copy(c.isRaining ? this.tmpRainCloudColor : this.tmpDayCloudColor);
+      if (sunsetBand > 0.02) {
+        this.tmpColor.lerp(this.tmpSunsetColor, sunsetBand * (c.isRaining ? 0.35 : 0.68));
+      }
+      if (nightBand > 0.02) {
+        this.tmpColor.lerp(this.tmpNightCloudColor, nightBand * 0.72);
+      }
+
       const cloudScale = c.scale * (0.85 + c.moisture * 0.35) * (forceClear ? 0.55 : 1.0);
 
       for (let p = 0; p < c.puffOffsets.length; p++) {
@@ -761,7 +1082,6 @@ export class AgentSystem {
         this.tmpScale.set(ps * cloudScale, ps * cloudScale * 0.62, ps * cloudScale);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.cloudMesh.setMatrixAt(puffIdx, this.tmpMat);
-        this.tmpColor.set(tint);
         this.cloudMesh.setColorAt(puffIdx, this.tmpColor);
         puffIdx++;
       }
@@ -806,7 +1126,7 @@ export class AgentSystem {
       const env = Math.min(1, t * 4.5) * Math.min(1, (1 - t) * 3.5);
       const altitude = PLANET_RADIUS + 0.36;
 
-      const ref = Math.abs(st.dir.y) > 0.92 ? new THREE.Vector3(1, 0, 0) : this.up;
+      const ref = Math.abs(st.dir.y) > 0.92 ? this.fallbackRef : this.up;
       this.tmpRight.crossVectors(ref, st.dir).normalize();
       this.tmpFwd.crossVectors(st.dir, this.tmpRight).normalize();
       this.tmpQuat.setFromUnitVectors(this.up, st.dir);
@@ -822,13 +1142,11 @@ export class AgentSystem {
         this.tmpScale.set(ps * env, ps * env * 0.65, ps * env);
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.cloudMesh.setMatrixAt(puffIdx, this.tmpMat);
-        // Dramatic slate-indigo storm cloud tint
         this.tmpColor.set('#5a7199');
         this.cloudMesh.setColorAt(puffIdx, this.tmpColor);
         puffIdx++;
       }
 
-      // Dense dramatic rain streaks pouring over target + neighbors
       for (let s = 0; s < 18; s++) {
         if (rainIdx >= this.rainMesh.instanceMatrix.count) break;
         const phase = (elapsed * 4.8 + s * 0.19 + i * 0.5) % 1.0;
@@ -891,11 +1209,10 @@ export class AgentSystem {
 
       const fwd = this.tmpFwd.copy(b.vel).normalize();
       const right = this.tmpRight.crossVectors(b.dir, fwd).normalize();
-      const basis = new THREE.Matrix4().makeBasis(right, b.dir, fwd);
+      const basis = this.tmpMat.makeBasis(right, b.dir, fwd);
       this.tmpQuat.setFromRotationMatrix(basis);
 
-      const flap = 0.45 + Math.abs(Math.sin(elapsed * 13.0 + b.phase)) * 1.15;
-      this.tmpScale.set(1.0, flap, 1.0);
+      this.tmpScale.setScalar(1.0);
       this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
       this.birdMesh.setMatrixAt(i, this.tmpMat);
     }
@@ -936,7 +1253,7 @@ export class AgentSystem {
       const fwd = this.tmpFwd.copy(boat.heading);
       fwd.addScaledVector(boat.dir, -fwd.dot(boat.dir)).normalize();
       const right = this.tmpRight.crossVectors(boat.dir, fwd).normalize();
-      const basis = new THREE.Matrix4().makeBasis(right, boat.dir, fwd);
+      const basis = this.tmpMat.makeBasis(right, boat.dir, fwd);
       this.tmpQuat.setFromRotationMatrix(basis);
 
       this.tmpScale.setScalar(1.0);
@@ -945,14 +1262,16 @@ export class AgentSystem {
       this.tmpColor.set(boat.color);
       this.boatMesh.setColorAt(i, this.tmpColor);
 
+      // Silky multi-ring trailing wakes behind each sailboat!
       boat.wakeTimer -= dt;
-      if (boat.wakeTimer <= 0 && this.ripples.length < 75) {
-        boat.wakeTimer = 0.55;
+      if (boat.wakeTimer <= 0 && this.ripples.length < 110) {
+        boat.wakeTimer = 0.28;
+        const wakeOrigin = boat.dir.clone().addScaledVector(fwd, -0.014).normalize();
         this.ripples.push({
-          dir: boat.dir.clone(),
+          dir: wakeOrigin,
           age: 0,
-          maxAge: 1.5,
-          maxScale: 2.0,
+          maxAge: 1.75,
+          maxScale: 2.3,
           radius: PLANET_RADIUS + OCEAN_WATER_HEIGHT + 0.006,
         });
       }
@@ -964,10 +1283,77 @@ export class AgentSystem {
     }
   }
 
+  private updateLanternCarts(dt: number, elapsed: number): void {
+    const count = Math.min(this.carts.length, this.cartBodyMesh.instanceMatrix.count);
+    this.cartBodyMesh.count = count;
+    this.cartLanternMesh.count = count;
+
+    for (let i = 0; i < count; i++) {
+      const cart = this.carts[i];
+      cart.t += dt * cart.speed * cart.direction;
+      if (cart.t >= 0.92) {
+        cart.t = 0.92;
+        cart.direction = -1;
+      } else if (cart.t <= 0.08) {
+        cart.t = 0.08;
+        cart.direction = 1;
+      }
+
+      const a = this.cells[cart.fromTileId];
+      const b = this.cells[cart.toTileId];
+      const tA = this.tiles[cart.fromTileId];
+      const tB = this.tiles[cart.toTileId];
+      if (!a || !b || !tA || !tB) continue;
+
+      const interp = slerpVec3(a.center, b.center, cart.t);
+      cart.dir.set(interp.x, interp.y, interp.z).normalize();
+
+      const hA = getTileSurfaceHeight(tA, a);
+      const hB = getTileSurfaceHeight(tB, b);
+      // Slight arch lift near midpoint where the arched stone bridge sits!
+      const bridgeLift = Math.sin(cart.t * Math.PI) * 0.012;
+      const r = PLANET_RADIUS + hA * (1 - cart.t) + hB * cart.t + 0.005 + bridgeLift;
+      this.tmpPos.copy(cart.dir).multiplyScalar(r);
+
+      const sign = cart.direction;
+      this.tmpFwd.set(
+        (b.center.x - a.center.x) * sign,
+        (b.center.y - a.center.y) * sign,
+        (b.center.z - a.center.z) * sign
+      );
+      this.tmpFwd.addScaledVector(cart.dir, -this.tmpFwd.dot(cart.dir)).normalize();
+      this.tmpRight.crossVectors(cart.dir, this.tmpFwd).normalize();
+
+      const basis = this.tmpMat.makeBasis(this.tmpRight, cart.dir, this.tmpFwd);
+      this.tmpQuat.setFromRotationMatrix(basis);
+
+      // Gentle wagon bob
+      const bob = Math.abs(Math.sin(elapsed * 9.0 + i * 2.1)) * 0.002;
+      this.tmpPos.addScaledVector(cart.dir, bob);
+      this.tmpScale.setScalar(1.0);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.cartBodyMesh.setMatrixAt(i, this.tmpMat);
+
+      // Glowing lantern orb perched at front of cart
+      this.tmpPos2
+        .copy(this.tmpPos)
+        .addScaledVector(cart.dir, 0.022)
+        .addScaledVector(this.tmpFwd, 0.014);
+      this.tmpScale.setScalar(0.95);
+      this.tmpMat.compose(this.tmpPos2, this.tmpQuat, this.tmpScale);
+      this.cartLanternMesh.setMatrixAt(i, this.tmpMat);
+    }
+
+    if (count > 0) {
+      this.cartBodyMesh.instanceMatrix.needsUpdate = true;
+      this.cartLanternMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
   private updateRipplesAndWhales(dt: number): void {
     if (this.deepReefTileIds.length > 0) {
       this.whaleTimer -= dt;
-      if (this.whaleTimer <= 0 && this.ripples.length < 72) {
+      if (this.whaleTimer <= 0 && this.ripples.length < 110) {
         this.whaleTimer = 2.6 + Math.random() * 2.5;
         const tileId =
           this.deepReefTileIds[Math.floor(Math.random() * this.deepReefTileIds.length)];
@@ -984,22 +1370,24 @@ export class AgentSystem {
     }
 
     let writeIdx = 0;
+    const maxCount = this.rippleMesh.instanceMatrix.count;
     for (let i = 0; i < this.ripples.length; i++) {
       const rp = this.ripples[i];
       rp.age += dt;
       if (rp.age >= rp.maxAge) continue;
 
-      const t = rp.age / rp.maxAge;
-      const scale = 0.35 + t * rp.maxScale;
-      this.tmpPos.copy(rp.dir).multiplyScalar(rp.radius);
-      this.tmpQuat.setFromUnitVectors(this.up, rp.dir);
-      const fade = 1 - t * t;
-      this.tmpScale.set(scale, scale, scale * fade);
-      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
-      this.rippleMesh.setMatrixAt(writeIdx, this.tmpMat);
-
-      this.ripples[writeIdx] = rp;
-      writeIdx++;
+      if (writeIdx < maxCount) {
+        const t = rp.age / rp.maxAge;
+        const scale = 0.35 + t * rp.maxScale;
+        this.tmpPos.copy(rp.dir).multiplyScalar(rp.radius);
+        this.tmpQuat.setFromUnitVectors(this.up, rp.dir);
+        const fade = 1 - t * t;
+        this.tmpScale.set(scale, scale, scale * fade);
+        this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+        this.rippleMesh.setMatrixAt(writeIdx, this.tmpMat);
+        this.ripples[writeIdx] = rp;
+        writeIdx++;
+      }
     }
 
     this.ripples.length = writeIdx;
@@ -1007,9 +1395,6 @@ export class AgentSystem {
     if (writeIdx > 0) this.rippleMesh.instanceMatrix.needsUpdate = true;
   }
 
-  /**
-   * Coral Sanctuary leaping dolphin & whale arcs around coastal ocean neighbors.
-   */
   private updateDolphins(dt: number): void {
     const sources =
       this.coralSanctuaryTileIds.length > 0 ? this.coralSanctuaryTileIds : this.deepReefTileIds;
@@ -1022,7 +1407,6 @@ export class AgentSystem {
         const srcId = sources[Math.floor(Math.random() * sources.length)];
         const srcCell = this.cells[srcId];
 
-        // Prefer an adjacent ocean tile for Coral Sanctuary leaps
         let oceanId = srcId;
         if (this.tiles[srcId]?.biome !== 'ocean') {
           const oceans = srcCell.neighbors.filter((nb) => this.tiles[nb]?.biome === 'ocean');
@@ -1054,8 +1438,7 @@ export class AgentSystem {
           splashedEnd: false,
         });
 
-        // Entry splash ripple
-        if (this.ripples.length < 75) {
+        if (this.ripples.length < 110) {
           this.ripples.push({
             dir: normal.clone(),
             age: 0,
@@ -1080,26 +1463,24 @@ export class AgentSystem {
       const along = (t - 0.5) * d.arcLength;
       const height = Math.sin(t * Math.PI) * d.arcHeight;
 
-      // Compute position along curved parabolic arc over the sphere
       this.tmpDir
         .copy(d.originDir)
         .addScaledVector(d.tangentDir, along / waterR)
         .normalize();
       this.tmpPos.copy(this.tmpDir).multiplyScalar(waterR + height);
 
-      // Derivative for smooth pitch nose-up -> nose-down during leap
-      const pitchSlope = Math.cos(t * Math.PI) * (d.arcHeight * Math.PI) / d.arcLength;
+      const pitchSlope = (Math.cos(t * Math.PI) * (d.arcHeight * Math.PI)) / d.arcLength;
       this.tmpFwd
         .copy(d.tangentDir)
         .addScaledVector(this.tmpDir, pitchSlope)
         .normalize();
       this.tmpRight.crossVectors(this.tmpDir, this.tmpFwd).normalize();
-      const localUp = new THREE.Vector3().crossVectors(this.tmpFwd, this.tmpRight).normalize();
+      const localUp = this.tmpPos2.crossVectors(this.tmpFwd, this.tmpRight).normalize();
 
-      const basis = new THREE.Matrix4().makeBasis(this.tmpRight, localUp, this.tmpFwd);
+      const basis = this.tmpMat.makeBasis(this.tmpRight, localUp, this.tmpFwd);
       this.tmpQuat.setFromRotationMatrix(basis);
 
-      if (t > 0.88 && !d.splashedEnd && this.ripples.length < 75) {
+      if (t > 0.88 && !d.splashedEnd && this.ripples.length < 110) {
         d.splashedEnd = true;
         this.ripples.push({
           dir: this.tmpDir.clone(),
@@ -1115,10 +1496,9 @@ export class AgentSystem {
         this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
         this.dolphinMesh.setMatrixAt(writeIdx, this.tmpMat);
         this.dolphinMesh.setColorAt(writeIdx, d.color);
+        this.dolphins[writeIdx] = d;
         writeIdx++;
       }
-
-      this.dolphins[writeIdx - 1] = d;
     }
 
     this.dolphins.length = writeIdx;
@@ -1206,9 +1586,6 @@ export class AgentSystem {
     if (writeIdx > 0) this.smokeMesh.instanceMatrix.needsUpdate = true;
   }
 
-  /**
-   * Volcano rising ember sparks drifting upward from craters.
-   */
   private updateVolcanoEmbers(dt: number, nightFactor: number): void {
     if (this.volcanoTileIds.length > 0) {
       this.emberSpawnTimer -= dt;
@@ -1274,10 +1651,9 @@ export class AgentSystem {
         this.tmpMat.compose(e.pos, this.tmpQuat, this.tmpScale);
         this.emberMesh.setMatrixAt(writeIdx, this.tmpMat);
         this.emberMesh.setColorAt(writeIdx, e.color);
+        this.embers[writeIdx] = e;
         writeIdx++;
       }
-
-      this.embers[writeIdx - 1] = e;
     }
 
     this.embers.length = writeIdx;
@@ -1329,6 +1705,79 @@ export class AgentSystem {
     if (writeIdx > 0) this.fireflyMesh.instanceMatrix.needsUpdate = true;
   }
 
+  private updateSnowFlurries(elapsed: number): void {
+    const count = Math.min(this.snowflakes.length, this.snowMesh.instanceMatrix.count);
+    this.snowMesh.count = count;
+    if (count === 0) return;
+
+    for (let i = 0; i < count; i++) {
+      const sf = this.snowflakes[i];
+      const cell = this.cells[sf.tileId];
+      const tile = this.tiles[sf.tileId];
+      if (!cell || !tile) continue;
+
+      const cycle = (sf.phase + elapsed * sf.speed) % 1.0;
+      const surfH = getTileSurfaceHeight(tile, cell);
+      const altitude = PLANET_RADIUS + surfH + 0.02 + (1 - cycle) * 0.28;
+
+      const swirlU = sf.uOff + Math.sin(elapsed * 1.6 + sf.phase * 12.0) * 0.024;
+      const swirlV = sf.vOff + Math.cos(elapsed * 1.3 + sf.phase * 10.0) * 0.024;
+
+      this.tmpPos
+        .set(cell.center.x, cell.center.y, cell.center.z)
+        .multiplyScalar(altitude)
+        .addScaledVector(
+          this.tmpRight.set(cell.tangentU.x, cell.tangentU.y, cell.tangentU.z),
+          swirlU
+        )
+        .addScaledVector(
+          this.tmpFwd.set(cell.tangentV.x, cell.tangentV.y, cell.tangentV.z),
+          swirlV
+        );
+
+      const env = Math.sin(cycle * Math.PI);
+      this.tmpQuat.setFromAxisAngle(this.up, elapsed * 1.8 + sf.phase * 6.0);
+      this.tmpScale.setScalar(Math.max(0.05, sf.scale * env));
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.snowMesh.setMatrixAt(i, this.tmpMat);
+    }
+
+    this.snowMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  private updatePollenMotes(elapsed: number, nightFactor: number): void {
+    const dayVisibility = Math.max(0, 1 - nightFactor * 1.35);
+    const count =
+      dayVisibility > 0.05
+        ? Math.min(this.pollenMotes.length, this.pollenMesh.instanceMatrix.count)
+        : 0;
+    this.pollenMesh.count = count;
+    this.pollenMat.opacity = dayVisibility * 0.85;
+    if (count === 0) return;
+
+    for (let i = 0; i < count; i++) {
+      const pm = this.pollenMotes[i];
+      const ang = elapsed * pm.speed + pm.phase;
+      const u = Math.cos(ang) * pm.radiusSpread;
+      const v = Math.sin(ang * 0.85 + pm.phase) * pm.radiusSpread;
+      const lift = 0.02 + (Math.sin(elapsed * 1.4 + pm.phase) * 0.5 + 0.5) * 0.065;
+
+      this.tmpPos
+        .copy(pm.originDir)
+        .multiplyScalar(pm.baseRadius + lift)
+        .addScaledVector(pm.tanU, u)
+        .addScaledVector(pm.tanV, v);
+
+      const pulse = 0.55 + Math.sin(elapsed * 3.2 + pm.phase) * 0.45;
+      this.tmpQuat.identity();
+      this.tmpScale.setScalar(pulse * dayVisibility);
+      this.tmpMat.compose(this.tmpPos, this.tmpQuat, this.tmpScale);
+      this.pollenMesh.setMatrixAt(i, this.tmpMat);
+    }
+
+    this.pollenMesh.instanceMatrix.needsUpdate = true;
+  }
+
   public dispose(): void {
     const meshes = [
       this.cloudMesh,
@@ -1341,6 +1790,10 @@ export class AgentSystem {
       this.fireflyMesh,
       this.emberMesh,
       this.dolphinMesh,
+      this.cartBodyMesh,
+      this.cartLanternMesh,
+      this.snowMesh,
+      this.pollenMesh,
     ];
     for (const m of meshes) {
       m.geometry.dispose();

@@ -8,6 +8,10 @@ import type {
   TileState,
   WorldWish,
 } from '../sim/types';
+import {
+  enhanceTerrainMaterial,
+  type TerrainShaderUniforms,
+} from './shaders/terrainShader';
 import { createWaterMaterial, type WaterShaderUniforms } from './shaders/waterShader';
 import { COSMETIC_THEMES, getCosmeticTheme, type CosmeticThemePalette } from './themes';
 
@@ -60,7 +64,7 @@ export function getTileSurfaceHeight(tile: TileState, cell: TileCell): number {
   const micro = (rng() - 0.5) * 0.007;
 
   if (!tile.biome) {
-    return 0.008 + (cell.isPentagon ? 0.005 : 0) + micro * 0.4;
+    return 0.004 + (cell.isPentagon ? 0.006 : 0) + micro * 0.35;
   }
 
   let h = BIOME_BASE_HEIGHT[tile.biome] + micro;
@@ -119,13 +123,26 @@ function getTileColors(
 ): void {
   if (!tile.biome) {
     if (cell.isPentagon) {
-      outTop.set(theme.pentagonTop);
-      outApex.set(theme.pentagonApex);
-      outSide.set(theme.pentagonSide);
+      outTop.set(theme.pentagonTop).multiplyScalar(0.84);
+      outApex.set(theme.pentagonApex).multiplyScalar(0.95);
+      outSide.set(theme.pentagonSide).multiplyScalar(0.76);
     } else {
-      outTop.set(theme.emptyTop);
-      outApex.set(theme.emptyApex);
-      outSide.set(theme.emptySide);
+      // Sculpted starlight cartographer's midnight-slate bedrock
+      outTop.set(theme.emptyTop).multiplyScalar(0.74);
+      outApex.set(theme.emptyApex).multiplyScalar(0.68);
+      outSide.set(theme.emptySide).multiplyScalar(0.62);
+
+      const absLat = Math.abs(cell.center.y);
+      if (cell.climateZone === 'polar' || absLat > 0.68) {
+        // Subtle polar frost tint near the poles
+        const frostAmt = Math.min(1, Math.max(0, (absLat - 0.58) * 1.8));
+        outTop.lerp(new THREE.Color('#526b91'), 0.28 + frostAmt * 0.24);
+        outApex.lerp(new THREE.Color('#6884ad'), 0.24 + frostAmt * 0.24);
+      } else if (cell.climateZone === 'equatorial') {
+        // Subtle warm bronze-slate cartographer's tint near the equator
+        outTop.lerp(new THREE.Color('#4a4354'), 0.34);
+        outApex.lerp(new THREE.Color('#3f3a4a'), 0.28);
+      }
     }
     return;
   }
@@ -277,10 +294,12 @@ function getTileColors(
 export class TileMeshSystem {
   public readonly group = new THREE.Group();
   public readonly terrainMesh: THREE.Mesh;
+  public readonly terrainUniforms: TerrainShaderUniforms;
   public readonly waterMesh: THREE.Mesh;
   public readonly waterUniforms: WaterShaderUniforms;
 
   private readonly cells: readonly TileCell[] = PLANET_GRID;
+  private readonly pentagonCells: readonly TileCell[] = PLANET_GRID.filter((c) => c.isPentagon);
   private readonly ranges: TileGeoRange[] = [];
   private readonly faceToTileId: Uint16Array;
 
@@ -298,6 +317,7 @@ export class TileMeshSystem {
   private readonly leyMat: THREE.MeshBasicMaterial;
   private readonly leyColors: Float32Array;
   private readonly leyGeo: THREE.BufferGeometry;
+  private readonly leyVertsPerPentagon = 60; // outer ring (30) + inner constellation ring (30)
 
   private readonly ghostMesh: THREE.Mesh;
   private readonly ghostMat: THREE.MeshStandardMaterial;
@@ -327,6 +347,8 @@ export class TileMeshSystem {
   private readonly tmpColApex = new THREE.Color();
   private readonly tmpColEdge = new THREE.Color();
   private readonly tmpColBeach = new THREE.Color();
+  private readonly tmpColCliff = new THREE.Color();
+  private readonly tmpColLattice = new THREE.Color();
   private readonly tmpMat4 = new THREE.Matrix4();
   private readonly tmpQuat = new THREE.Quaternion();
   private readonly tmpUp = new THREE.Vector3(0, 1, 0);
@@ -406,9 +428,11 @@ export class TileMeshSystem {
     const terrainMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       roughness: 0.84,
-      metalness: 0.04,
+      metalness: 0.05,
       flatShading: true,
     });
+    const { uniforms: terrainUniforms } = enhanceTerrainMaterial(terrainMat);
+    this.terrainUniforms = terrainUniforms;
     this.terrainMesh = new THREE.Mesh(this.terrainGeo, terrainMat);
     this.terrainMesh.castShadow = true;
     this.terrainMesh.receiveShadow = true;
@@ -439,14 +463,14 @@ export class TileMeshSystem {
     this.waterMesh = new THREE.Mesh(this.waterGeo, waterMat);
     this.group.add(this.waterMesh);
 
-    // 3. Pentagon Ley Node Rim Glow Mesh (1 draw call)
+    // 3. Pentagon Ley Node Geometric Constellation Rings Mesh (1 draw call)
     const { geo: leyGeo, colors: leyColors } = this.buildLeyNodeGeometry();
     this.leyGeo = leyGeo;
     this.leyColors = leyColors;
     this.leyMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.88,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -482,15 +506,15 @@ export class TileMeshSystem {
     this.inspectMesh.visible = false;
     this.group.add(this.inspectMesh);
 
-    // 6. World Wish floating crystal beacons (1 draw call)
+    // 6. World Wish floating crystal beacons (1 draw call, HDR emissive > 1.1 for selective bloom)
     const wishGeo = new THREE.OctahedronGeometry(0.052, 0);
     wishGeo.scale(0.85, 1.38, 0.85);
     const wishMat = new THREE.MeshStandardMaterial({
       color: '#ffe07d',
       emissive: '#ffb838',
-      emissiveIntensity: 0.95,
-      roughness: 0.25,
-      metalness: 0.3,
+      emissiveIntensity: 1.32,
+      roughness: 0.18,
+      metalness: 0.42,
       flatShading: true,
     });
     this.wishMesh = new THREE.InstancedMesh(wishGeo, wishMat, 12);
@@ -511,36 +535,45 @@ export class TileMeshSystem {
     this.syncTiles(initialStates, []);
   }
 
+  public updateTerrainLighting(sunDir: THREE.Vector3, dayFactor: number, time: number): void {
+    this.terrainUniforms.uSunDir.value.copy(sunDir);
+    this.terrainUniforms.uDayFactor.value = dayFactor;
+    this.terrainUniforms.uTime.value = time;
+  }
+
   private buildLeyNodeGeometry(): { geo: THREE.BufferGeometry; colors: Float32Array } {
-    const pentagons = this.cells.filter((c) => c.isPentagon);
-    const vertCount = pentagons.length * 5 * 6; // 5 edges * 2 tris * 3 verts
+    const pentagons = this.pentagonCells;
+    const vertCount = pentagons.length * this.leyVertsPerPentagon;
     const positions = new Float32Array(vertCount * 3);
     const colors = new Float32Array(vertCount * 3);
 
-    let ptr = 0;
-    for (let p = 0; p < pentagons.length; p++) {
-      const cell = pentagons[p];
-      const r = PLANET_RADIUS + 0.017;
+    const pushRing = (
+      cell: TileCell,
+      r: number,
+      outerInset: number,
+      innerInset: number,
+      startPtr: number
+    ): number => {
+      let ptr = startPtr;
       for (let e = 0; e < 5; e++) {
         const v0 = cell.vertices[e];
         const v1 = cell.vertices[(e + 1) % 5];
 
-        // Outer edge inset 0.955, inner edge inset 0.84
-        const o0x = (cell.center.x * 0.045 + v0.x * 0.955) * r;
-        const o0y = (cell.center.y * 0.045 + v0.y * 0.955) * r;
-        const o0z = (cell.center.z * 0.045 + v0.z * 0.955) * r;
+        const o0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * r;
+        const o0y = (cell.center.y * (1 - outerInset) + v0.y * outerInset) * r;
+        const o0z = (cell.center.z * (1 - outerInset) + v0.z * outerInset) * r;
 
-        const o1x = (cell.center.x * 0.045 + v1.x * 0.955) * r;
-        const o1y = (cell.center.y * 0.045 + v1.y * 0.955) * r;
-        const o1z = (cell.center.z * 0.045 + v1.z * 0.955) * r;
+        const o1x = (cell.center.x * (1 - outerInset) + v1.x * outerInset) * r;
+        const o1y = (cell.center.y * (1 - outerInset) + v1.y * outerInset) * r;
+        const o1z = (cell.center.z * (1 - outerInset) + v1.z * outerInset) * r;
 
-        const i0x = (cell.center.x * 0.16 + v0.x * 0.84) * r;
-        const i0y = (cell.center.y * 0.16 + v0.y * 0.84) * r;
-        const i0z = (cell.center.z * 0.16 + v0.z * 0.84) * r;
+        const i0x = (cell.center.x * (1 - innerInset) + v0.x * innerInset) * r;
+        const i0y = (cell.center.y * (1 - innerInset) + v0.y * innerInset) * r;
+        const i0z = (cell.center.z * (1 - innerInset) + v0.z * innerInset) * r;
 
-        const i1x = (cell.center.x * 0.16 + v1.x * 0.84) * r;
-        const i1y = (cell.center.y * 0.16 + v1.y * 0.84) * r;
-        const i1z = (cell.center.z * 0.16 + v1.z * 0.84) * r;
+        const i1x = (cell.center.x * (1 - innerInset) + v1.x * innerInset) * r;
+        const i1y = (cell.center.y * (1 - innerInset) + v1.y * innerInset) * r;
+        const i1z = (cell.center.z * (1 - innerInset) + v1.z * innerInset) * r;
 
         const verts = [
           o0x, o0y, o0z,
@@ -554,6 +587,16 @@ export class TileMeshSystem {
           positions[ptr++] = verts[k];
         }
       }
+      return ptr;
+    };
+
+    let ptr = 0;
+    for (let p = 0; p < pentagons.length; p++) {
+      const cell = pentagons[p];
+      const r = PLANET_RADIUS + 0.016;
+      // Outer pentagon rim + inner concentric constellation rune ring
+      ptr = pushRing(cell, r, 0.96, 0.87, ptr);
+      ptr = pushRing(cell, r + 0.001, 0.56, 0.48, ptr);
     }
 
     const geo = new THREE.BufferGeometry();
@@ -653,6 +696,26 @@ export class TileMeshSystem {
     if (this.inspectTileId !== null) {
       this.setInspectedTile(this.inspectTileId);
     }
+  }
+
+  /**
+   * Clears all transient visual state (tile bounce springs, preview ghost,
+   * inspector ring, and wish beacons) when switching to a new planet.
+   */
+  public resetForNewWorld(): void {
+    for (let i = 0; i < this.springs.length; i++) {
+      const sp = this.springs[i];
+      sp.offset = 0;
+      sp.velocity = 0;
+      sp.active = false;
+    }
+    this.ghostTileId = null;
+    this.ghostPulse = 0;
+    this.ghostMesh.visible = false;
+    this.inspectTileId = null;
+    this.inspectMesh.visible = false;
+    this.activeWishes = [];
+    this.wishMesh.count = 0;
   }
 
   /**
@@ -849,24 +912,37 @@ export class TileMeshSystem {
   }
 
   private updateLeyNodeColors(elapsed: number): void {
-    const pentagons = this.cells.filter((c) => c.isPentagon);
+    const pentagons = this.pentagonCells;
     let ptr = 0;
-    const pulse = 0.65 + Math.sin(elapsed * 2.4) * 0.35;
 
     for (let p = 0; p < pentagons.length; p++) {
       const cell = pentagons[p];
       const state = this.tileStates[cell.id];
       const filled = state && state.biome !== null;
+      const pulse = 0.58 + Math.sin(elapsed * 2.1 + p * 0.55) * 0.42;
+      const innerPulse = 0.52 + Math.sin(elapsed * 2.1 + p * 0.55 + 1.2) * 0.48;
 
-      // Empty pentagons glow crystalline cyan-gold; filled ones radiate warm awakened gold
-      const r = filled ? 0.62 + 0.32 * pulse : 0.44 + 0.38 * pulse;
-      const g = filled ? 0.48 + 0.34 * pulse : 0.8 + 0.18 * pulse;
-      const b = filled ? 0.22 + 0.16 * pulse : 0.98;
+      // Outer pentagon rim: crystalline cyan-starlight when dormant, radiant awakened gold when built
+      const rOuter = filled ? 0.72 + 0.38 * pulse : 0.48 + 0.42 * pulse;
+      const gOuter = filled ? 0.56 + 0.38 * pulse : 0.86 + 0.24 * pulse;
+      const bOuter = filled ? 0.24 + 0.2 * pulse : 1.08;
 
       for (let v = 0; v < 30; v++) {
-        this.leyColors[ptr++] = r;
-        this.leyColors[ptr++] = g;
-        this.leyColors[ptr++] = b;
+        this.leyColors[ptr++] = rOuter;
+        this.leyColors[ptr++] = gOuter;
+        this.leyColors[ptr++] = bOuter;
+      }
+
+      // Inner geometric constellation ring (slightly dimmer when built so props stand out cleanly)
+      const innerScale = filled ? 0.45 : 0.85;
+      const rInner = (filled ? 0.75 + 0.3 * innerPulse : 0.58 + 0.38 * innerPulse) * innerScale;
+      const gInner = (filled ? 0.62 + 0.3 * innerPulse : 0.9 + 0.22 * innerPulse) * innerScale;
+      const bInner = (filled ? 0.28 + 0.16 * innerPulse : 1.15) * innerScale;
+
+      for (let v = 0; v < 30; v++) {
+        this.leyColors[ptr++] = rInner;
+        this.leyColors[ptr++] = gInner;
+        this.leyColors[ptr++] = bInner;
       }
     }
     this.leyGeo.attributes.color.needsUpdate = true;
@@ -913,7 +989,7 @@ export class TileMeshSystem {
     const springOffset = this.springs[tileId].offset;
     const rawH = state.biome
       ? BIOME_BASE_HEIGHT[state.biome] + range.microHeight
-      : 0.008 + (cell.isPentagon ? 0.005 : 0);
+      : 0.004 + (cell.isPentagon ? 0.006 : 0);
 
     let evoBonus = 0;
     if (state.evolution === 'snow_peak') evoBonus = 0.024;
@@ -929,11 +1005,11 @@ export class TileMeshSystem {
     else if (state.evolution === 'coral_sanctuary') evoBonus = -0.006;
 
     const topH = rawH + evoBonus + springOffset;
-    const outerTopR = PLANET_RADIUS + topH - 0.008;
+    const outerTopR = PLANET_RADIUS + topH - (state.biome === null ? 0.004 : 0.008);
     const innerTopR = PLANET_RADIUS + topH;
     const baseR = PLANET_RADIUS - 0.055;
 
-    // Apex lift creates faceted peaks for mountains/volcanoes and gentle domes for rolling terrain
+    // Apex lift creates faceted peaks for mountains/volcanoes, gentle domes for land, and recessed trays for empty cartography
     let apexLift = 0.004;
     if (state.biome === 'mountain') {
       apexLift = state.evolution === 'snow_peak' ? 0.16 : 0.118;
@@ -951,7 +1027,7 @@ export class TileMeshSystem {
     } else if (state.biome === 'ocean') {
       apexLift = -0.006;
     } else if (state.biome === null) {
-      apexLift = 0.001;
+      apexLift = cell.isPentagon ? 0.004 : -0.003;
     }
 
     const apexR = innerTopR + apexLift;
@@ -961,31 +1037,48 @@ export class TileMeshSystem {
 
     getTileColors(state, cell, this.theme, this.tmpColTop, this.tmpColSide, this.tmpColApex);
 
-    // Can this land tile display a warm golden-sand beach rim on edges bordering Ocean?
+    // Coastal rims: warm sandy beaches on flat land, dramatic rocky sea-cliffs on mountains/volcanoes
     const canHaveBeach =
       state.biome !== null &&
       state.biome !== 'ocean' &&
       state.biome !== 'mountain' &&
       state.biome !== 'volcano';
+    const canHaveCliff = state.biome === 'mountain' || state.biome === 'volcano';
+
     if (canHaveBeach) {
       this.tmpColBeach.set(this.theme.beachSand);
+    } else if (canHaveCliff) {
+      this.tmpColCliff.set(state.biome === 'volcano' ? '#2c2229' : '#4a5261');
+    } else if (state.biome === null) {
+      // Crisp embossed silver-slate hex lattice highlight on empty cartographer's tiles
+      this.tmpColLattice.set(cell.isPentagon ? '#78a0d8' : '#566d94');
     }
 
     let vIdx = range.terrainStart;
     const outerInset = 0.985;
     const innerInset =
-      state.biome === 'mountain' || state.biome === 'volcano' ? 0.72 : 0.84;
+      state.biome === 'mountain' || state.biome === 'volcano'
+        ? 0.72
+        : state.biome === null
+          ? 0.88
+          : 0.84;
 
     for (let e = 0; e < n; e++) {
       const v0 = cell.vertices[e];
       const v1 = cell.vertices[(e + 1) % n];
 
-      // Check if this edge borders an Ocean tile for handcrafted shoreline beach rims
+      // Check if this edge borders an Ocean tile for handcrafted shoreline beach / rocky cliff rims
       const nbId = range.edgeNeighbors[e];
-      const nbIsOcean = canHaveBeach && this.tileStates[nbId]?.biome === 'ocean';
+      const nbIsOceanTile = this.tileStates[nbId]?.biome === 'ocean';
+      const nbIsBeach = canHaveBeach && nbIsOceanTile;
+      const nbIsCliff = canHaveCliff && nbIsOceanTile;
 
-      if (nbIsOcean) {
+      if (nbIsBeach) {
         this.tmpColEdge.copy(this.tmpColBeach);
+      } else if (nbIsCliff) {
+        this.tmpColEdge.copy(this.tmpColCliff);
+      } else if (state.biome === null) {
+        this.tmpColEdge.copy(this.tmpColLattice);
       } else {
         this.tmpColEdge.copy(this.tmpColTop);
       }
@@ -999,8 +1092,14 @@ export class TileMeshSystem {
       const i1y = (cell.center.y * (1 - innerInset) + v1.y * innerInset) * innerTopR;
       const i1z = (cell.center.z * (1 - innerInset) + v1.z * innerInset) * innerTopR;
 
-      // Outer bevel ring (slightly gentler slope on beach edges)
-      const edgeOuterR = nbIsOcean ? outerTopR - 0.004 : outerTopR;
+      // Outer bevel ring (gentler beach slope, steeper rocky sea-cliff, crisp embossed empty lattice)
+      const edgeOuterR = nbIsBeach
+        ? outerTopR - 0.005
+        : nbIsCliff
+          ? outerTopR + 0.003
+          : state.biome === null
+            ? innerTopR + 0.0025
+            : outerTopR;
       const o0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * edgeOuterR;
       const o0y = (cell.center.y * (1 - outerInset) + v0.y * outerInset) * edgeOuterR;
       const o0z = (cell.center.z * (1 - outerInset) + v0.z * outerInset) * edgeOuterR;
@@ -1027,7 +1126,7 @@ export class TileMeshSystem {
         this.tmpColApex, this.tmpColTop, this.tmpColTop
       );
 
-      // 2. Bevel quad (inner -> outer, warm beach sand on ocean-facing rims)
+      // 2. Bevel quad (inner -> outer: warm beach sand, rocky cliff, or embossed cartographer's lattice)
       vIdx = this.writeTri(
         vIdx,
         i0x, i0y, i0z,
@@ -1044,7 +1143,7 @@ export class TileMeshSystem {
       );
 
       // 3. Side skirt quad (outer -> base)
-      const sideCol = nbIsOcean ? this.tmpColEdge : this.tmpColSide;
+      const sideCol = nbIsBeach || nbIsCliff ? this.tmpColEdge : this.tmpColSide;
       vIdx = this.writeTri(
         vIdx,
         o0x, o0y, o0z,

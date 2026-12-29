@@ -272,4 +272,106 @@ describe('ORBITA 2.0 Simulation Systems', () => {
     const reloaded = new PlanetState({ seed: 206, mode: 'sandbox', storage });
     expect(reloaded.getSnapshot().codex.discoveredEvolutions).toContain('harbor');
   });
+
+  it('completely resets all 162 tiles, deck, era, flow, blessings, wonders, and active save when starting a new world after completion', () => {
+    const storage = createMemoryStorage();
+    const state = new PlanetState({
+      seed: 301,
+      mode: 'voyage',
+      archetype: 'archipelago',
+      starterTerrain: true,
+      storage,
+    });
+
+    // Play through the entire Voyage deck until planet completion
+    let safety = 0;
+    while (!state.getSnapshot().isComplete && safety < 200) {
+      safety++;
+      const snap = state.getSnapshot();
+      if (snap.pendingBlessingDraft && snap.pendingBlessingDraft.length > 0) {
+        state.chooseBlessing(snap.pendingBlessingDraft[0].id);
+      }
+      if (snap.activePower.ready) {
+        state.triggerRaincaller(hexTile.id);
+      }
+      const emptyTile = snap.tiles.find((t) => t.biome === null);
+      if (!emptyTile) break;
+      if (snap.hand.length === 0 && snap.holdSlot !== null) {
+        state.swapHold();
+      }
+      const placed = state.placeTile(emptyTile.id);
+      if (!placed) break;
+    }
+
+    const completed = state.getSnapshot();
+    expect(completed.isComplete).toBe(true);
+    expect(completed.stats.tilesPlaced).toBeGreaterThan(40);
+    expect(completed.stats.score).toBeGreaterThan(0);
+    expect(completed.codex.planetsCompleted).toBe(1);
+    expect(completed.codex.totalStars).toBeGreaterThanOrEqual(1);
+
+    // Attempting to place another tile on a completed Voyage world is blocked
+    const extraEmpty = completed.tiles.find((t) => t.biome === null);
+    if (extraEmpty) {
+      expect(state.placeTile(extraEmpty.id)).toBeNull();
+    }
+
+    // Start a brand-new Voyage world with a different archetype & seed
+    state.newPlanet({
+      seed: 999,
+      mode: 'voyage',
+      archetype: 'sunlit_oasis',
+      starterTerrain: true,
+    });
+
+    const fresh = state.getSnapshot();
+    expect(fresh.isComplete).toBe(false);
+    expect(fresh.archetype).toBe('sunlit_oasis');
+    expect(fresh.turn).toBe(0);
+    expect(fresh.stats.score).toBe(0);
+    expect(fresh.era.era).toBe(1);
+    expect(fresh.flow.level).toBe(0);
+    expect(fresh.flow.multiplier).toBe(1.0);
+    expect(fresh.flow.streak).toBe(0);
+    expect(fresh.activeBlessings).toEqual([]);
+    expect(fresh.pendingBlessingDraft).toBeNull();
+    expect(fresh.wonders.every((w) => !w.unlocked)).toBe(true);
+    expect(fresh.activePower.charge).toBe(0);
+    expect(fresh.activePower.usesCount).toBe(0);
+    expect(fresh.activePower.ready).toBe(false);
+    expect(fresh.deckRemaining).toBe(36);
+    expect(fresh.hand.length).toBe(3);
+    expect(fresh.holdSlot).toBeNull();
+    expect(fresh.canUndo).toBe(false);
+    expect(fresh.lastEvent?.type).toBe('planet_reset');
+
+    // Only fresh starter terrain (14-18 tiles) exists; all other tiles are completely reset
+    expect(fresh.stats.tilesPlaced).toBeGreaterThanOrEqual(14);
+    expect(fresh.stats.tilesPlaced).toBeLessThanOrEqual(18);
+    expect(fresh.tiles.filter((t) => t.biome === null).length).toBe(162 - fresh.stats.tilesPlaced);
+    expect(fresh.tiles.every((t) => t.rainBoost === 0)).toBe(true);
+
+    // Meta progression persists across resets
+    expect(fresh.codex.planetsCompleted).toBe(1);
+    expect(fresh.codex.totalStars).toBeGreaterThanOrEqual(1);
+
+    // Persisted active save was overwritten with the fresh world (not the old completed world)
+    const reloaded = new PlanetState({ autoLoad: true, storage });
+    const reloadedSnap = reloaded.getSnapshot();
+    expect(reloadedSnap.isComplete).toBe(false);
+    expect(reloadedSnap.archetype).toBe('sunlit_oasis');
+    expect(reloadedSnap.stats.tilesPlaced).toBe(fresh.stats.tilesPlaced);
+    expect(reloadedSnap.deckRemaining).toBe(36);
+
+    // Blank reset (starterTerrain: false) clears all 162 tiles
+    state.newPlanet({
+      seed: 1001,
+      mode: 'sandbox',
+      archetype: 'archipelago',
+      starterTerrain: false,
+    });
+    const blank = state.getSnapshot();
+    expect(blank.stats.tilesPlaced).toBe(0);
+    expect(blank.tiles.every((t) => t.biome === null && t.evolution === 'none' && t.placedTurn === -1)).toBe(true);
+  });
 });

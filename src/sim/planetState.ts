@@ -589,6 +589,9 @@ export class PlanetState {
   }
 
   placeTile(tileId: number, biomeOverride?: BiomeType | null): PlacementPreview | null {
+    if (this.mode === 'voyage' && this.isComplete && biomeOverride === undefined) {
+      return null;
+    }
     const biome = biomeOverride !== undefined ? biomeOverride : this.getActiveBiome();
     const allowOverwrite = this.mode === 'sandbox';
     const preview = previewPlacement(

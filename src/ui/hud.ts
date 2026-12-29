@@ -25,6 +25,7 @@ export interface ScreenPosition {
 }
 
 export type FloatingPopupVariant = 'score' | 'evolution' | 'flow' | 'wish' | 'rain';
+export type GraphicsQuality = 'ultra' | 'eco';
 
 export interface HudCallbacks {
   onSelectHand: (index: number) => void;
@@ -40,6 +41,8 @@ export interface HudCallbacks {
   onToggleMute: () => boolean;
   onFocusTile: (tileId: number) => void;
   onToggleQuickPlace: (enabled: boolean) => void;
+  onSetGraphicsQuality: (quality: GraphicsQuality) => void;
+  onToggleRing: () => boolean;
   onRenamePlanet: (name: string) => void;
   onSaveToGallery: () => void;
   onLoadFromGallery: (planetId: string) => void;
@@ -272,8 +275,9 @@ export class HudController {
   private tutorialPillEl!: HTMLElement;
   private tutorialStep = 0; // 0, 1, 2; 3 = done
 
-  // Bottom dock
+  // Bottom dock & Photo Studio
   private dockPanelEl!: HTMLElement;
+  private photoBarEl!: HTMLElement;
 
   // Modals
   private draftDialog!: HTMLDialogElement;
@@ -285,16 +289,27 @@ export class HudController {
   private lastSnapshot: PlanetSnapshot | null = null;
   private muted = false;
   private quickPlace = false;
+  private graphicsQuality: GraphicsQuality = 'ultra';
+  private ringEnabled = false;
   private raincallerTargeting = false;
   private currentWeather: WeatherMode = 'auto';
   private currentTimeLabel = 'Auto';
   private currentTimeHour = 10.5;
   private toastTimer: number | null = null;
 
-  constructor(container: HTMLElement, callbacks: HudCallbacks, initialMuted: boolean, initialQuickPlace: boolean) {
+  constructor(
+    container: HTMLElement,
+    callbacks: HudCallbacks,
+    initialMuted: boolean,
+    initialQuickPlace: boolean,
+    initialGraphicsQuality: GraphicsQuality = 'ultra',
+    initialRingEnabled = false
+  ) {
     this.callbacks = callbacks;
     this.muted = initialMuted;
     this.quickPlace = initialQuickPlace;
+    this.graphicsQuality = initialGraphicsQuality;
+    this.ringEnabled = initialRingEnabled;
     this.tutorialStep = loadTutorialDone() ? 3 : 0;
 
     this.root = document.createElement('div');
@@ -365,10 +380,7 @@ export class HudController {
         <div class="dock-panel glass-surface hud-interactive" data-ref="dock-panel"></div>
       </div>
 
-      <div class="photo-bar hud-interactive">
-        <button type="button" class="photo-action-btn is-primary" data-action="export-postcard">📸 Save Postcard</button>
-        <button type="button" class="photo-action-btn" data-action="exit-photo">Exit Photo</button>
-      </div>
+      <div class="photo-bar glass-surface hud-interactive" data-ref="photo-bar" aria-label="Photo Mode Studio"></div>
 
       <dialog class="orbita-dialog" data-ref="draft-dialog" closedby="none" aria-labelledby="draft-title"></dialog>
       <dialog class="orbita-dialog" data-ref="codex-dialog" closedby="any" aria-labelledby="codex-title"></dialog>
@@ -397,6 +409,8 @@ export class HudController {
     this.inspectorCardEl = this.root.querySelector('[data-ref="inspector-card"]') as HTMLElement;
     this.tutorialPillEl = this.root.querySelector('[data-ref="tutorial-pill"]') as HTMLElement;
     this.dockPanelEl = this.root.querySelector('[data-ref="dock-panel"]') as HTMLElement;
+    this.photoBarEl = this.root.querySelector('[data-ref="photo-bar"]') as HTMLElement;
+    this.photoBarEl.inert = true;
 
     this.draftDialog = this.root.querySelector('[data-ref="draft-dialog"]') as HTMLDialogElement;
     this.codexDialog = this.root.querySelector('[data-ref="codex-dialog"]') as HTMLDialogElement;
@@ -417,6 +431,7 @@ export class HudController {
     attachDialogLightDismissFallback(this.settingsDialog);
 
     this.bindStaticEvents();
+    this.renderPhotoBar();
     this.renderTutorial();
   }
 
@@ -563,7 +578,16 @@ export class HudController {
           this.callbacks.onUiClick?.();
           this.currentWeather = this.callbacks.onCycleWeather();
           this.renderDock();
+          this.renderPhotoBar();
           this.showToast(`Weather: ${WEATHER_LABELS[this.currentWeather]}`);
+          break;
+        }
+        case 'toggle-ring': {
+          this.callbacks.onUiClick?.();
+          this.ringEnabled = this.callbacks.onToggleRing();
+          this.renderDock();
+          this.renderPhotoBar();
+          this.showToast(this.ringEnabled ? '🪐 Planetary Rings On' : '🪐 Planetary Rings Off');
           break;
         }
         case 'enter-photo': {
@@ -590,8 +614,12 @@ export class HudController {
         const hour = Number(target.value);
         this.currentTimeHour = hour;
         this.currentTimeLabel = `${Math.floor(hour).toString().padStart(2, '0')}:00`;
-        const label = this.dockPanelEl.querySelector<HTMLElement>('[data-ref="time-readout"]');
-        if (label) label.textContent = this.currentTimeLabel;
+        this.root.querySelectorAll<HTMLElement>('[data-ref="time-readout"]').forEach((label) => {
+          label.textContent = this.currentTimeLabel;
+        });
+        this.root.querySelectorAll<HTMLInputElement>('[data-action="scrub-time"]').forEach((slider) => {
+          if (slider !== target) slider.value = hour.toFixed(1);
+        });
         this.callbacks.onScrubTime(hour);
       }
     });
@@ -619,12 +647,23 @@ export class HudController {
     this.renderTutorial();
   }
 
+  public closeAllModals(): void {
+    if (this.draftDialog.open) this.draftDialog.close();
+    if (this.codexDialog.open) this.codexDialog.close();
+    if (this.postcardDialog.open) this.postcardDialog.close();
+    if (this.galleryDialog.open) this.galleryDialog.close();
+    if (this.settingsDialog.open) this.settingsDialog.close();
+    this.setPhotoMode(false);
+    this.popupsLayerEl.innerHTML = '';
+  }
+
   private renderTitleOverlay(snapshot: PlanetSnapshot, hasActiveSave: boolean): void {
     const dailyKey = getDailyDateKey();
     const selectedMeta = getArchetypeMeta(this.selectedArchetype);
-    const hasSaveFlag = hasActiveSave ? '1' : '0';
+    const canContinue = hasActiveSave && !snapshot.isComplete;
+    const hasSaveFlag = canContinue ? '1' : '0';
 
-    const continueHtml = hasActiveSave
+    const continueHtml = canContinue
       ? `<button type="button" class="title-continue-btn" data-action="title-continue">
           <span class="title-continue-main">
             <span class="title-continue-label">▶ Continue Voyage</span>
@@ -651,7 +690,7 @@ export class HudController {
 
     this.titleOverlayEl.innerHTML = `
       <div class="title-hero">
-        <span class="title-badge">✦ ORBITA 2.0</span>
+        <span class="title-badge">✦ ORBITA 3.0</span>
         <h1 class="title-logo">ORBITA</h1>
         <p class="title-subtitle">Living Pocket Planet</p>
       </div>
@@ -811,20 +850,60 @@ export class HudController {
   }
 
   public setPhotoMode(enabled: boolean): void {
+    this.photoBarEl.inert = !enabled;
     this.root.classList.toggle('is-photo-mode', enabled);
+    if (enabled) {
+      this.renderPhotoBar();
+    }
+  }
+
+  public setRingEnabled(enabled: boolean): void {
+    if (this.ringEnabled === enabled) return;
+    this.ringEnabled = enabled;
+    this.renderDock();
+    this.renderPhotoBar();
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    this.graphicsQuality = quality;
+  }
+
+  private renderPhotoBar(): void {
+    this.photoBarEl.innerHTML = `
+      <div class="photo-studio-slider-row">
+        <span class="time-scrubber-label" data-ref="time-readout">${escapeHtml(this.currentTimeLabel)}</span>
+        <input type="range" class="time-scrubber" min="0" max="24" step="0.1"
+          value="${this.currentTimeHour.toFixed(1)}"
+          data-action="scrub-time" aria-label="Sun angle and time of day" />
+      </div>
+      <div class="photo-studio-actions">
+        <button type="button" class="photo-action-btn" data-action="cycle-weather" aria-label="Cycle weather">
+          ☁ ${WEATHER_LABELS[this.currentWeather]}
+        </button>
+        <button type="button" class="photo-action-btn ${this.ringEnabled ? 'is-active' : ''}" data-action="toggle-ring" aria-pressed="${this.ringEnabled}" aria-label="Toggle Planetary Ring">
+          🪐 Ring
+        </button>
+        <button type="button" class="photo-action-btn is-primary" data-action="export-postcard">
+          📸 Save Postcard
+        </button>
+        <button type="button" class="photo-action-btn" data-action="exit-photo" aria-label="Exit Photo Mode">
+          Done
+        </button>
+      </div>
+    `;
   }
 
   public setTimeReadout(hour: number, isAuto: boolean): void {
     this.currentTimeHour = hour;
     this.currentTimeLabel = isAuto ? 'Auto' : `${Math.floor(hour).toString().padStart(2, '0')}:00`;
-    const slider = this.dockPanelEl.querySelector<HTMLInputElement>('[data-action="scrub-time"]');
-    const label = this.dockPanelEl.querySelector<HTMLElement>('[data-ref="time-readout"]');
-    if (slider && document.activeElement !== slider) {
-      slider.value = hour.toFixed(1);
-    }
-    if (label) {
+    this.root.querySelectorAll<HTMLInputElement>('[data-action="scrub-time"]').forEach((slider) => {
+      if (document.activeElement !== slider) {
+        slider.value = hour.toFixed(1);
+      }
+    });
+    this.root.querySelectorAll<HTMLElement>('[data-ref="time-readout"]').forEach((label) => {
       label.textContent = this.currentTimeLabel;
-    }
+    });
   }
 
   public showToast(message: string): void {
@@ -938,12 +1017,13 @@ export class HudController {
         .map((idx) => {
           const biome = snapshot.hand[idx];
           if (!biome) {
-            return `<div class="tile-card is-empty" aria-hidden="true">
+            return `<div class="tile-card is-hand-card is-empty" aria-hidden="true">
               <span class="tile-card-sub">Empty</span>
             </div>`;
           }
           const selected = idx === snapshot.selectedHandIndex;
-          return `<button type="button" class="tile-card ${selected ? 'is-selected' : ''}"
+          return `<button type="button" class="tile-card is-hand-card ${selected ? 'is-selected' : ''}"
+            style="--card-accent:${BIOME_META[biome].color}"
             data-action="select-hand" data-index="${idx}"
             aria-pressed="${selected}">
             <span class="tile-card-icon">${getBiomeIconSvg(biome)}</span>
@@ -953,7 +1033,7 @@ export class HudController {
         .join('');
 
       const holdHtml = snapshot.holdSlot
-        ? `<button type="button" class="tile-card hold-card" data-action="swap-hold" aria-label="Swap with held ${BIOME_META[snapshot.holdSlot].label}">
+        ? `<button type="button" class="tile-card hold-card" style="--card-accent:${BIOME_META[snapshot.holdSlot].color}" data-action="swap-hold" aria-label="Swap with held ${BIOME_META[snapshot.holdSlot].label}">
             <span class="tile-card-icon">${getBiomeIconSvg(snapshot.holdSlot)}</span>
             <span class="tile-card-sub">Hold</span>
           </button>`
@@ -986,6 +1066,7 @@ export class HudController {
       const paletteItems = ALL_BIOMES.map((biome) => {
         const selected = snapshot.selectedSandboxBiome === biome;
         return `<button type="button" class="tile-card ${selected ? 'is-selected' : ''}"
+          style="--card-accent:${BIOME_META[biome].color}"
           data-action="select-sandbox" data-biome="${biome}" aria-pressed="${selected}">
           <span class="tile-card-icon">${getBiomeIconSvg(biome)}</span>
           <span class="tile-card-label">${BIOME_META[biome].label}</span>
@@ -1010,7 +1091,10 @@ export class HudController {
           <button type="button" class="sandbox-chip-btn" data-action="cycle-weather" aria-label="Cycle weather">
             ☁ ${WEATHER_LABELS[this.currentWeather]}
           </button>
-          <button type="button" class="sandbox-chip-btn" data-action="enter-photo" aria-label="Enter Photo Mode">
+          <button type="button" class="sandbox-chip-btn ${this.ringEnabled ? 'is-active' : ''}" data-action="toggle-ring" aria-pressed="${this.ringEnabled}" aria-label="Toggle Planetary Ring" title="Planetary Ring">
+            🪐
+          </button>
+          <button type="button" class="sandbox-chip-btn" data-action="enter-photo" aria-label="Enter Photo Mode Studio" title="Photo Mode Studio">
             ${ICONS.camera}
           </button>
           <button type="button" class="sandbox-chip-btn" data-action="undo" ${snapshot.canUndo ? '' : 'disabled'} aria-label="Undo">
@@ -1279,7 +1363,7 @@ export class HudController {
         this.postcardDialog.close();
       } else if (action === 'new-planet') {
         this.postcardDialog.close();
-        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, true);
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, !this.lastSnapshot.isComplete);
       }
     };
 
@@ -1350,7 +1434,7 @@ export class HudController {
         this.showToast('Planet saved to Gallery');
       } else if (el.dataset.galleryNew) {
         this.galleryDialog.close();
-        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, true);
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, !this.lastSnapshot.isComplete);
       }
     };
 
@@ -1397,6 +1481,19 @@ export class HudController {
 
         <div class="setting-row">
           <div class="setting-text">
+            <span class="setting-name">Graphics Quality</span>
+            <span class="setting-desc">Ultra enables Selective Bloom, PMREM reflections & soft shadows. Eco maximizes battery.</span>
+          </div>
+          <div class="quality-segmented" role="group" aria-label="Graphics Quality">
+            <button type="button" class="quality-seg-btn ${this.graphicsQuality === 'ultra' ? 'is-active' : ''}"
+              data-quality="ultra" aria-pressed="${this.graphicsQuality === 'ultra'}">Ultra</button>
+            <button type="button" class="quality-seg-btn ${this.graphicsQuality === 'eco' ? 'is-active' : ''}"
+              data-quality="eco" aria-pressed="${this.graphicsQuality === 'eco'}">Eco</button>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-text">
             <span class="setting-name">Quick Place</span>
             <span class="setting-desc">Place tiles immediately on single tap instead of previewing first.</span>
           </div>
@@ -1415,11 +1512,13 @@ export class HudController {
 
         <div class="guide-section-title">Controls</div>
         <ul class="guide-list">
+          <li class="guide-item"><strong>Pinch Close (Macro Diorama):</strong> Smoothly tilts the horizon to admire cottages, lanterns, rings & waterfalls.</li>
           <li class="guide-item"><strong>Tap Empty Tile:</strong> Preview 3D Synergy Arcs, tap again or press Place to build.</li>
           <li class="guide-item"><strong>Tap Placed Tile:</strong> Inspect climate, population & next evolution hint.</li>
           <li class="guide-item"><strong>Raincaller:</strong> Charges every 6 placements to summon a localized rainstorm.</li>
         </ul>
 
+        <button type="button" class="btn-primary" data-setting="enter-photo">📸 Open Photo Mode Studio</button>
         <div class="modal-btn-row">
           <button type="button" class="btn-secondary" data-setting="open-title">Title & Archetypes</button>
           <button type="button" class="btn-secondary" data-setting="new-planet">Quick Reset</button>
@@ -1438,6 +1537,18 @@ export class HudController {
         return;
       }
 
+      const qualityBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-quality]');
+      if (qualityBtn) {
+        const q = qualityBtn.dataset.quality as GraphicsQuality | undefined;
+        if (q && q !== this.graphicsQuality) {
+          this.graphicsQuality = q;
+          this.callbacks.onSetGraphicsQuality(q);
+          this.showToast(q === 'ultra' ? '✦ Graphics: Ultra (Bloom + Reflections)' : '🍃 Graphics: Eco (Battery Saver)');
+          this.openSettings();
+        }
+        return;
+      }
+
       const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-setting]');
       if (!btn) return;
       const setting = btn.dataset.setting;
@@ -1449,9 +1560,12 @@ export class HudController {
         this.muted = this.callbacks.onToggleMute();
         btn.setAttribute('aria-checked', String(!this.muted));
         this.updateAudioButton();
+      } else if (setting === 'enter-photo') {
+        this.settingsDialog.close();
+        this.setPhotoMode(true);
       } else if (setting === 'open-title') {
         this.settingsDialog.close();
-        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, true);
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, !this.lastSnapshot.isComplete);
       } else if (setting === 'new-planet') {
         this.callbacks.onNewPlanet();
         this.settingsDialog.close();
@@ -1465,7 +1579,7 @@ export class HudController {
 }
 
 /**
- * Composites the live WebGL planet image with a clean ORBITA 2.0 postcard frame and triggers a PNG download.
+ * Composites the live WebGL bloomed planet image into a framed ORBITA 3.0 postcard and triggers a PNG download.
  */
 export async function exportPostcardPng(snapshot: PlanetSnapshot, planetImageDataUrl: string): Promise<void> {
   const width = 1080;
@@ -1476,8 +1590,8 @@ export async function exportPostcardPng(snapshot: PlanetSnapshot, planetImageDat
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // OLED space backdrop
-  ctx.fillStyle = '#000000';
+  // Deep OLED space mat
+  ctx.fillStyle = '#03050a';
   ctx.fillRect(0, 0, width, height);
 
   const img = new Image();
@@ -1487,88 +1601,113 @@ export async function exportPostcardPng(snapshot: PlanetSnapshot, planetImageDat
     img.src = planetImageDataUrl;
   });
 
-  // Draw planet canvas centered with aspect cover
+  // Framed viewport inset with rounded corners
+  const framePad = 36;
+  const frameX = framePad;
+  const frameY = framePad;
+  const frameW = width - framePad * 2;
+  const frameH = height - framePad * 2;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(frameX, frameY, frameW, frameH, 36);
+  ctx.clip();
+
+  // Draw planet canvas centered with aspect cover inside the frame
   const imgAspect = img.width / Math.max(1, img.height);
-  const targetAspect = width / height;
-  let drawW = width;
-  let drawH = height;
-  let offsetX = 0;
-  let offsetY = 0;
+  const targetAspect = frameW / frameH;
+  let drawW = frameW;
+  let drawH = frameH;
+  let offsetX = frameX;
+  let offsetY = frameY;
   if (imgAspect > targetAspect) {
-    drawH = height;
-    drawW = height * imgAspect;
-    offsetX = (width - drawW) * 0.5;
+    drawH = frameH;
+    drawW = frameH * imgAspect;
+    offsetX = frameX + (frameW - drawW) * 0.5;
   } else {
-    drawW = width;
-    drawH = width / imgAspect;
-    offsetY = (height - drawH) * 0.5;
+    drawW = frameW;
+    drawH = frameW / imgAspect;
+    offsetY = frameY + (frameH - drawH) * 0.5;
   }
   ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
 
-  // Top & bottom subtle gradient vignettes for legible typography
-  const topGrad = ctx.createLinearGradient(0, 0, 0, 260);
-  topGrad.addColorStop(0, 'rgba(0, 0, 0, 0.78)');
-  topGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  // Top & bottom atmospheric gradient vignettes for crisp typography
+  const topGrad = ctx.createLinearGradient(0, frameY, 0, frameY + 270);
+  topGrad.addColorStop(0, 'rgba(3, 5, 10, 0.84)');
+  topGrad.addColorStop(1, 'rgba(3, 5, 10, 0)');
   ctx.fillStyle = topGrad;
-  ctx.fillRect(0, 0, width, 260);
+  ctx.fillRect(frameX, frameY, frameW, 270);
 
-  const botGrad = ctx.createLinearGradient(0, height - 300, 0, height);
-  botGrad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  botGrad.addColorStop(1, 'rgba(0, 0, 0, 0.88)');
+  const botGrad = ctx.createLinearGradient(0, frameY + frameH - 340, 0, frameY + frameH);
+  botGrad.addColorStop(0, 'rgba(3, 5, 10, 0)');
+  botGrad.addColorStop(1, 'rgba(3, 5, 10, 0.92)');
   ctx.fillStyle = botGrad;
-  ctx.fillRect(0, height - 300, width, 300);
+  ctx.fillRect(frameX, frameY + frameH - 340, frameW, 340);
+  ctx.restore();
+
+  // Jewel hairline frame border
+  ctx.strokeStyle = 'rgba(245, 196, 105, 0.42)';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.roundRect(frameX, frameY, frameW, frameH, 36);
+  ctx.stroke();
 
   // Header
   ctx.textAlign = 'center';
+  const stars = Math.max(0, Math.min(3, snapshot.stats.masteryStars));
+  const starStr = '★'.repeat(stars) + '☆'.repeat(3 - stars);
+
   ctx.fillStyle = '#f5c469';
-  ctx.font = '700 24px -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.fillText('✦  O R B I T A   2 . 0  ✦', width / 2, 74);
+  ctx.font = '700 28px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText(starStr, width / 2, frameY + 64);
 
   ctx.fillStyle = '#f8f5ee';
-  ctx.font = '800 54px -apple-system, BlinkMacSystemFont, sans-serif';
-  ctx.fillText(snapshot.planetName, width / 2, 138);
+  ctx.font = '800 56px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText(snapshot.planetName, width / 2, frameY + 132);
 
   const arch = getArchetypeMeta(snapshot.archetype);
-  ctx.fillStyle = 'rgba(248, 245, 238, 0.76)';
-  ctx.font = '600 24px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillStyle = 'rgba(248, 245, 238, 0.78)';
+  ctx.font = '600 23px -apple-system, BlinkMacSystemFont, sans-serif';
   const subText = snapshot.dailyDateKey
     ? `${arch.name} (${snapshot.dailyDateKey})  ·  Era ${snapshot.era.numeral} — ${snapshot.era.name}`
     : `${arch.name}  ·  Era ${snapshot.era.numeral} — ${snapshot.era.name}`;
-  ctx.fillText(subText, width / 2, 180);
+  ctx.fillText(subText, width / 2, frameY + 174);
 
   // Bottom glass stats card
-  const cardX = 56;
-  const cardY = height - 210;
-  const cardW = width - 112;
-  const cardH = 152;
-  ctx.fillStyle = 'rgba(14, 19, 32, 0.78)';
-  ctx.strokeStyle = 'rgba(245, 196, 105, 0.35)';
+  const cardX = frameX + 40;
+  const cardY = frameY + frameH - 216;
+  const cardW = frameW - 80;
+  const cardH = 140;
+  ctx.fillStyle = 'rgba(12, 17, 30, 0.8)';
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.roundRect(cardX, cardY, cardW, cardH, 28);
+  ctx.roundRect(cardX, cardY, cardW, cardH, 24);
   ctx.fill();
   ctx.stroke();
-
-  const stars = Math.max(0, Math.min(3, snapshot.stats.masteryStars));
-  const starStr = '★'.repeat(stars) + '☆'.repeat(3 - stars);
 
   const cols = [
     { label: 'SCORE', value: snapshot.stats.score.toLocaleString() },
     { label: 'HARMONY', value: `${Math.round(snapshot.stats.harmony)}%` },
     { label: 'ERA', value: snapshot.era.numeral },
-    { label: 'MASTERY', value: starStr },
+    { label: 'POPULATION', value: snapshot.stats.population.toLocaleString() },
   ];
 
   cols.forEach((col, i) => {
     const cx = cardX + (cardW / cols.length) * (i + 0.5);
-    ctx.fillStyle = i === 3 ? '#f5c469' : '#f8f5ee';
-    ctx.font = '800 38px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(col.value, cx, cardY + 76);
+    ctx.fillStyle = i === 1 ? '#f5c469' : '#f8f5ee';
+    ctx.font = '800 34px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(col.value, cx, cardY + 68);
 
-    ctx.fillStyle = 'rgba(248, 245, 238, 0.58)';
-    ctx.font = '700 18px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(col.label, cx, cardY + 114);
+    ctx.fillStyle = 'rgba(248, 245, 238, 0.56)';
+    ctx.font = '700 16px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(col.label, cx, cardY + 104);
   });
+
+  // Subtle ORBITA footer
+  ctx.fillStyle = 'rgba(245, 196, 105, 0.72)';
+  ctx.font = '700 18px -apple-system, BlinkMacSystemFont, sans-serif';
+  ctx.fillText('✦   O R B I T A   3 . 0   ·   L I V I N G   P O C K E T   P L A N E T   ✦', width / 2, frameY + frameH - 32);
 
   const slug = snapshot.planetName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'planet';
   const link = document.createElement('a');

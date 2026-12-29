@@ -74,6 +74,39 @@ void main() {
 }
 `;
 
+// FrontSide inner atmospheric horizon haze over the planet limb:
+// stays transparent at center (keeping terrain crisp) and blooms into a soft
+// airy cerulean/coral-gold limb veil complementing the BackSide outer Rayleigh halo.
+const INNER_ATMOSPHERE_FRAGMENT_SHADER = /* glsl */ `
+uniform vec3 uSunDir;
+uniform vec3 uDayColor;
+uniform vec3 uSunsetColor;
+uniform vec3 uNightColor;
+uniform float uIntensity;
+
+varying vec3 vWorldNormal;
+varying vec3 vWorldPos;
+
+void main() {
+  vec3 N = normalize(vWorldNormal);
+  vec3 V = normalize(cameraPosition - vWorldPos);
+  vec3 sunDir = normalize(uSunDir);
+
+  float ndotv = clamp(dot(N, V), 0.0, 1.0);
+  float limb = pow(1.0 - ndotv, 3.4);
+
+  float sunDot = dot(N, sunDir);
+  float dayMix = smoothstep(-0.28, 0.42, sunDot);
+  float sunsetBand = exp(-pow((sunDot + 0.02) * 3.6, 2.0));
+
+  vec3 color = mix(uNightColor, uDayColor, dayMix);
+  color = mix(color, uSunsetColor, sunsetBand * 0.78);
+
+  float alpha = limb * uIntensity * mix(0.28, 0.95, dayMix + sunsetBand * 0.45);
+  gl_FragColor = vec4(color * alpha, alpha);
+}
+`;
+
 const AURORA_VERTEX_SHADER = /* glsl */ `
 uniform float uTime;
 
@@ -234,6 +267,35 @@ export function createAtmosphereMaterial(): {
     vertexShader: ATMOSPHERE_VERTEX_SHADER,
     fragmentShader: ATMOSPHERE_FRAGMENT_SHADER,
     side: THREE.BackSide,
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    depthWrite: false,
+  });
+
+  return { material, uniforms };
+}
+
+/**
+ * Subtle FrontSide inner horizon haze over the planet limb that complements
+ * the BackSide outer Rayleigh halo (especially dramatic in Macro Diorama view).
+ */
+export function createInnerAtmosphereMaterial(): {
+  material: THREE.ShaderMaterial;
+  uniforms: AtmosphereUniforms;
+} {
+  const uniforms: AtmosphereUniforms = {
+    uSunDir: { value: new THREE.Vector3(1, 0.6, 0.8).normalize() },
+    uDayColor: { value: new THREE.Color('#78c6ff') },
+    uSunsetColor: { value: new THREE.Color('#ff9462') },
+    uNightColor: { value: new THREE.Color('#274082') },
+    uIntensity: { value: 0.48 },
+  };
+
+  const material = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader: ATMOSPHERE_VERTEX_SHADER,
+    fragmentShader: INNER_ATMOSPHERE_FRAGMENT_SHADER,
+    side: THREE.FrontSide,
     blending: THREE.AdditiveBlending,
     transparent: true,
     depthWrite: false,

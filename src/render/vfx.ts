@@ -466,6 +466,14 @@ export class VfxSystem {
     });
   }
 
+  public resetForNewWorld(): void {
+    this.particles = [];
+    this.shockwaves = [];
+    this.particleMesh.count = 0;
+    this.shockwaveMesh.count = 0;
+    this.arcMesh.visible = false;
+  }
+
   public update(dt: number, elapsed: number): void {
     const clampedDt = Math.min(dt, 0.05);
     this.arcUniforms.uTime.value = elapsed;
