@@ -144,7 +144,7 @@ export interface SynergyReason {
   readonly points: number;
 }
 
-export type SynergyLinkKind = 'synergy' | 'evolution' | 'ley';
+export type SynergyLinkKind = 'synergy' | 'evolution' | 'ley' | 'tension';
 
 export interface SynergyLink {
   readonly fromTileId: number;
@@ -161,6 +161,12 @@ export interface EvolutionTrigger {
   readonly label: string;
 }
 
+export interface ResourcePool {
+  readonly vitality: number;
+  readonly prosperity: number;
+  readonly aether: number;
+}
+
 export interface PlacementPreview {
   readonly tileId: number;
   readonly biome: BiomeType | null;
@@ -170,6 +176,10 @@ export interface PlacementPreview {
   readonly leyMultiplier: number;
   readonly totalPoints: number;
   readonly reasons: readonly SynergyReason[];
+  readonly tensions: readonly SynergyReason[];
+  readonly perfectRingTileIds: readonly number[];
+  readonly resourceDelta: ResourcePool;
+  readonly starfallHarvested: boolean;
   readonly triggeredEvolutions: readonly EvolutionTrigger[];
   readonly synergyLinks: readonly SynergyLink[];
 }
@@ -312,6 +322,123 @@ export interface SavedPlanet {
   readonly masteryStars?: number;
 }
 
+export type TilePackId =
+  | 'coastal_fleet'
+  | 'alpine_timber'
+  | 'golden_harvest'
+  | 'astral_mystic'
+  | 'volcanic_forge'
+  | 'oasis_nomads';
+
+export interface TilePack {
+  readonly id: TilePackId;
+  readonly name: string;
+  readonly subtitle: string;
+  readonly icon: string;
+  readonly accentColor: string;
+  readonly biomes: readonly BiomeType[];
+}
+
+export interface TradeRoute {
+  readonly id: string;
+  readonly fromTileId: number;
+  readonly toTileId: number;
+  readonly tileIds: readonly number[];
+  readonly length: number;
+}
+
+export interface LeyLine {
+  readonly id: string;
+  readonly fromTileId: number;
+  readonly toTileId: number;
+  readonly tileIds: readonly number[];
+  readonly length: number;
+}
+
+export type GreatLandmarkBiome = 'forest' | 'mountain' | 'ocean';
+
+export interface GreatLandmark {
+  readonly id: string;
+  readonly biome: GreatLandmarkBiome;
+  readonly name: string;
+  readonly tileIds: readonly number[];
+  readonly size: number;
+}
+
+export type WorldEventType =
+  | 'meteor_shower'
+  | 'solar_eclipse'
+  | 'monsoon_winds'
+  | 'lantern_festival';
+
+export interface ActiveWorldEvent {
+  readonly type: WorldEventType;
+  readonly name: string;
+  readonly description: string;
+  readonly icon: string;
+  readonly accentColor: string;
+  readonly turnsRemaining: number;
+  readonly duration: number;
+  readonly startedTurn: number;
+}
+
+export interface StarfallShard {
+  readonly tileId: number;
+  readonly turnsRemaining: number;
+  readonly bonusScore: number;
+  readonly bonusTiles: number;
+  readonly bonusAether: number;
+}
+
+export type AetherPowerId = 'flux' | 'raincaller' | 'awaken';
+
+export type TrialId =
+  | 'maritime_republic'
+  | 'ring_of_fire'
+  | 'starlight_constellation'
+  | 'oasis_of_life'
+  | 'grand_harmony';
+
+export interface TrialDefinition {
+  readonly id: TrialId;
+  readonly numeral: 'I' | 'II' | 'III' | 'IV' | 'V';
+  readonly name: string;
+  readonly subtitle: string;
+  readonly description: string;
+  readonly goalSummary: string;
+  readonly icon: string;
+  readonly accentColor: string;
+  readonly archetype: PlanetArchetype;
+  readonly seed: number;
+  readonly deckLimit: number;
+  readonly starterDeckBiomes: readonly BiomeType[];
+}
+
+export interface TrialObjectiveStatus {
+  readonly label: string;
+  readonly current: number;
+  readonly target: number;
+  readonly met: boolean;
+}
+
+export interface TrialProgress {
+  readonly trialId: TrialId;
+  readonly objectives: readonly TrialObjectiveStatus[];
+  readonly completed: boolean;
+  readonly failed: boolean;
+  readonly summary: string;
+}
+
+export interface CaptainsLog {
+  readonly bestScoresByArchetype: Readonly<Partial<Record<PlanetArchetype, number>>>;
+  readonly highestScore: number;
+  readonly longestTradeRoute: number;
+  readonly highestFlow: number;
+  readonly perfectRingsCompleted: number;
+  readonly completedTrials: readonly TrialId[];
+  readonly totalVoyages: number;
+}
+
 export type PlanetEvent =
   | {
       readonly type: 'tile_placed';
@@ -333,6 +460,57 @@ export type PlanetEvent =
       readonly tileId: number;
       readonly affectedTileIds: readonly number[];
       readonly harmonyBonus: number;
+    }
+  | {
+      readonly type: 'epoch_up';
+      readonly epoch: number;
+      readonly nextGoal: number;
+      readonly choices: readonly TilePack[];
+    }
+  | { readonly type: 'pack_chosen'; readonly pack: TilePack }
+  | {
+      readonly type: 'trade_route_formed';
+      readonly route: TradeRoute;
+      readonly bonusScore: number;
+      readonly bonusTiles: number;
+    }
+  | {
+      readonly type: 'ley_line_formed';
+      readonly leyLine: LeyLine;
+      readonly bonusScore: number;
+      readonly bonusAether: number;
+    }
+  | {
+      readonly type: 'perfect_ring';
+      readonly centerTileIds: readonly number[];
+      readonly bonusScore: number;
+      readonly bonusTiles: number;
+      readonly bonusAether: number;
+    }
+  | {
+      readonly type: 'world_event_started';
+      readonly event: ActiveWorldEvent;
+      readonly shards: readonly StarfallShard[];
+    }
+  | {
+      readonly type: 'starfall_harvested';
+      readonly tileId: number;
+      readonly bonusScore: number;
+      readonly bonusTiles: number;
+      readonly bonusAether: number;
+    }
+  | {
+      readonly type: 'trial_won';
+      readonly trial: TrialDefinition;
+      readonly stats: PlanetStats;
+    }
+  | {
+      readonly type: 'power_used';
+      readonly powerId: AetherPowerId;
+      readonly tileId?: number;
+      readonly aetherCost: number;
+      readonly bonusScore?: number;
+      readonly affectedTileIds?: readonly number[];
     }
   | { readonly type: 'theme_changed'; readonly theme: CosmeticThemeId }
   | { readonly type: 'planet_completed'; readonly stats: PlanetStats }
@@ -356,6 +534,19 @@ export interface PlanetSnapshot {
   readonly wishes: readonly WorldWish[];
   readonly wonders: readonly EraWonder[];
   readonly era: EraInfo;
+  readonly epoch: number;
+  readonly epochGoal: number;
+  readonly epochPrevGoal: number;
+  readonly pendingPackDraft: readonly TilePack[] | null;
+  readonly resources: ResourcePool;
+  readonly tradeRoutes: readonly TradeRoute[];
+  readonly leyLines: readonly LeyLine[];
+  readonly greatLandmarks: readonly GreatLandmark[];
+  readonly activeWorldEvent: ActiveWorldEvent | null;
+  readonly starfallShards: readonly StarfallShard[];
+  readonly activeTrial: TrialDefinition | null;
+  readonly trialProgress: TrialProgress | null;
+  readonly captainsLog: CaptainsLog;
   readonly flow: FlowState;
   readonly blessings: readonly PlanetBlessing[];
   readonly activeBlessings: readonly BlessingId[];

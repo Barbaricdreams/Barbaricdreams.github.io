@@ -2239,6 +2239,769 @@ dialog.orbita-dialog::backdrop {
   cursor: pointer;
 }
 
+/* ===========================
+   ORBITA 4.0 — TITLE 3-TAB SELECTOR & TRIALS
+   =========================== */
+.title-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.36);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.title-tab-btn {
+  height: 32px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  transition: background 0.16s ease, color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.title-tab-btn.is-active {
+  background: linear-gradient(135deg, rgba(245, 196, 105, 0.92), rgba(232, 155, 72, 0.9));
+  color: #1b1207;
+  box-shadow: 0 3px 12px rgba(245, 196, 105, 0.3);
+}
+
+.title-tab-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.22);
+  color: inherit;
+}
+
+.trials-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  max-height: 230px;
+  overflow-y: auto;
+  padding-right: 2px;
+  scrollbar-width: thin;
+}
+
+.trial-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 11px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.16s ease, background 0.16s ease;
+}
+
+.trial-card:active {
+  transform: scale(0.98);
+}
+
+.trial-card.is-selected {
+  border-color: var(--trial-accent, var(--accent-gold));
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 0 0 1px var(--trial-accent, var(--accent-gold)), 0 6px 16px rgba(0, 0, 0, 0.36);
+}
+
+.trial-card-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--trial-accent, rgba(255, 255, 255, 0.18));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 17px;
+  flex-shrink: 0;
+}
+
+.trial-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.trial-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.trial-card-name {
+  font-size: 12.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trial-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.trial-limit-chip {
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-secondary);
+}
+
+.trial-medal-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.28), rgba(245, 158, 11, 0.22));
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+}
+
+.trial-card-goal {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.25;
+}
+
+.title-log-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(245, 196, 105, 0.34);
+  background: rgba(245, 196, 105, 0.12);
+  color: #fde68a;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.16s ease;
+}
+
+.title-log-btn:active {
+  transform: scale(0.95);
+}
+
+/* ===========================
+   ORBITA 4.0 — EPOCH BAR & 3 LIVING RESOURCE PIPS
+   =========================== */
+.hud-v4-strip {
+  width: 100%;
+  max-width: 460px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 16px;
+  background: rgba(12, 16, 28, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.44);
+}
+
+.epoch-progress-wrap {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: default;
+}
+
+.epoch-progress-wrap.is-clickable {
+  cursor: pointer;
+}
+
+.epoch-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.epoch-label {
+  color: var(--accent-gold);
+  font-weight: 800;
+  letter-spacing: 0.02em;
+}
+
+.epoch-numbers {
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+  font-size: 10px;
+}
+
+.epoch-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.epoch-bar-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, #f5c469, #fbbf24, #34d399);
+  transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.epoch-progress-wrap.is-close .epoch-bar-fill {
+  background: linear-gradient(90deg, #fbbf24, #fef08a, #f59e0b);
+  box-shadow: 0 0 10px rgba(251, 191, 36, 0.7);
+  animation: orbitaEpochPulse 1.3s ease-in-out infinite;
+}
+
+@keyframes orbitaEpochPulse {
+  0%, 100% { filter: brightness(1); }
+  50% { filter: brightness(1.35); }
+}
+
+.resource-pips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.resource-pip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  font-size: 10.5px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.resource-pip.is-vitality {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.36);
+  color: #a7f3d0;
+}
+
+.resource-pip.is-prosperity {
+  background: rgba(251, 191, 36, 0.16);
+  border-color: rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+}
+
+.resource-pip.is-aether {
+  background: rgba(192, 132, 252, 0.2);
+  border-color: rgba(192, 132, 252, 0.45);
+  color: #e9d5ff;
+}
+
+.resource-pip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.resource-pip.is-vitality .resource-pip-dot { background: #34d399; box-shadow: 0 0 6px #34d399; }
+.resource-pip.is-prosperity .resource-pip-dot { background: #fbbf24; box-shadow: 0 0 6px #fbbf24; }
+.resource-pip.is-aether .resource-pip-dot { background: #c084fc; box-shadow: 0 0 6px #c084fc; }
+
+/* ===========================
+   ORBITA 4.0 — WORLD EVENT & TRIAL TRACKER PILLS
+   =========================== */
+.world-event-banner {
+  width: 100%;
+  max-width: 460px;
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(135deg, rgba(24, 22, 42, 0.88), rgba(14, 18, 32, 0.86));
+  border: 1px solid var(--event-accent, rgba(245, 196, 105, 0.48));
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
+  font-size: 11px;
+}
+
+.world-event-banner.is-visible {
+  display: flex;
+}
+
+.world-event-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.world-event-name {
+  font-weight: 800;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.world-event-desc {
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.world-event-right {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.world-event-turns {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 6px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.12);
+  color: var(--accent-gold);
+}
+
+.event-focus-btn {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  background: rgba(251, 191, 36, 0.22);
+  color: #fef08a;
+  font-size: 10px;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.trial-tracker-pill {
+  width: 100%;
+  max-width: 460px;
+  display: none;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 11px;
+  border-radius: 15px;
+  background: linear-gradient(135deg, rgba(24, 28, 46, 0.88), rgba(14, 18, 30, 0.86));
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.44);
+}
+
+.trial-tracker-pill.is-visible {
+  display: flex;
+}
+
+.trial-tracker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 800;
+  color: #fde68a;
+}
+
+.trial-tracker-objs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.trial-obj-chip {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+}
+
+.trial-obj-chip.is-met {
+  background: rgba(52, 211, 153, 0.2);
+  border-color: rgba(52, 211, 153, 0.52);
+  color: #a7f3d0;
+}
+
+/* Power Targeting Banner (Raincaller + Awaken) */
+.raincaller-banner.is-awaken {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(192, 132, 252, 0.26));
+  border-color: rgba(253, 224, 71, 0.72);
+  color: #fef9c3;
+  box-shadow: 0 8px 24px rgba(245, 158, 11, 0.32);
+}
+
+/* ===========================
+   ORBITA 4.0 — 3-BUTTON AETHER POWER BAR
+   =========================== */
+.aether-powers-group {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.aether-power-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.13s ease, border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease, color 0.18s ease;
+}
+
+.aether-power-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.aether-power-btn:not(:disabled):active {
+  transform: scale(0.94);
+}
+
+.aether-power-btn.is-affordable {
+  color: #f3e8ff;
+  border-color: rgba(192, 132, 252, 0.58);
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.28), rgba(124, 58, 237, 0.22));
+  box-shadow: 0 0 12px rgba(192, 132, 252, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.aether-power-btn.is-rain.is-affordable {
+  color: #e0f2fe;
+  border-color: rgba(125, 211, 252, 0.65);
+  background: linear-gradient(135deg, rgba(14, 165, 233, 0.32), rgba(59, 130, 246, 0.26));
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+
+.aether-power-btn.is-awaken.is-affordable {
+  color: #fef9c3;
+  border-color: rgba(251, 191, 36, 0.68);
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.34), rgba(234, 88, 12, 0.24));
+  box-shadow: 0 0 14px rgba(251, 191, 36, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.24);
+}
+
+.aether-power-btn.is-targeting {
+  border-color: #fef08a;
+  color: #fff;
+  box-shadow: 0 0 16px rgba(254, 240, 138, 0.45);
+}
+
+.power-cost-tag {
+  font-size: 9.5px;
+  font-weight: 800;
+  opacity: 0.9;
+}
+
+/* ===========================
+   ORBITA 4.0 — PREVIEW TENSION, PERFECT RING & STARFALL
+   =========================== */
+.preview-chip.is-tension {
+  color: #fecdd3;
+  background: rgba(251, 113, 133, 0.2);
+  border: 1px solid rgba(251, 113, 133, 0.48);
+  font-weight: 700;
+}
+
+.preview-chip.is-bonus {
+  color: #a7f3d0;
+  background: rgba(52, 211, 153, 0.16);
+  border: 1px solid rgba(52, 211, 153, 0.34);
+}
+
+.preview-perfect-ring {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #ecfdf5;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.34), rgba(245, 196, 105, 0.3));
+  border: 1px solid rgba(110, 231, 183, 0.6);
+  padding: 4px 8px;
+  border-radius: 10px;
+}
+
+.preview-starfall {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #fef9c3;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.34), rgba(245, 158, 11, 0.28));
+  border: 1px solid rgba(253, 224, 71, 0.65);
+  padding: 4px 8px;
+  border-radius: 10px;
+}
+
+.preview-res-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.preview-res-chip.is-vitality { color: #6ee7b7; }
+.preview-res-chip.is-prosperity { color: #fde68a; }
+.preview-res-chip.is-aether { color: #d8b4fe; }
+
+/* New Floating Popup variants */
+.floating-popup.is-perfect {
+  font-size: 14px;
+  color: #ecfdf5;
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.92), rgba(245, 196, 105, 0.9));
+  border: 1px solid rgba(167, 243, 208, 0.8);
+  box-shadow: 0 6px 22px rgba(16, 185, 129, 0.45);
+}
+
+.floating-popup.is-network {
+  font-size: 13.5px;
+  color: #fef9c3;
+  background: linear-gradient(135deg, rgba(124, 58, 237, 0.9), rgba(245, 158, 11, 0.88));
+  border: 1px solid rgba(253, 224, 71, 0.72);
+}
+
+.floating-popup.is-starfall {
+  font-size: 14px;
+  color: #fffbeb;
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.94), rgba(234, 88, 12, 0.9));
+  border: 1px solid rgba(254, 249, 195, 0.82);
+}
+
+.floating-popup.is-awaken {
+  font-size: 14px;
+  color: #fef9c3;
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.92), rgba(168, 85, 247, 0.88));
+  border: 1px solid rgba(253, 224, 71, 0.78);
+}
+
+/* ===========================
+   ORBITA 4.0 — 1-OF-2 TILE PACK DRAFT MODAL
+   =========================== */
+.pack-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.pack-choice-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 13px 11px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.03));
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  transition: transform 0.14s ease, border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
+}
+
+.pack-choice-card:hover {
+  border-color: var(--pack-accent, var(--accent-gold));
+  background: linear-gradient(165deg, rgba(255, 255, 255, 0.13), rgba(255, 255, 255, 0.05));
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+}
+
+.pack-choice-card:active {
+  transform: scale(0.97);
+}
+
+.pack-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pack-card-icon {
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--pack-accent, rgba(245, 196, 105, 0.45));
+}
+
+.pack-count-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(87, 204, 153, 0.2);
+  border: 1px solid rgba(87, 204, 153, 0.42);
+  color: #a7f3d0;
+}
+
+.pack-card-name {
+  font-size: 13.5px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+
+.pack-card-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.28;
+}
+
+.pack-biome-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.pack-biome-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 4px;
+  border-radius: var(--radius-pill);
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.pack-biome-pill svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* ===========================
+   ORBITA 4.0 — CAPTAIN'S LOG MODAL
+   =========================== */
+.log-medals-row {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+}
+
+.log-medal-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 8px 4px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  text-align: center;
+}
+
+.log-medal-slot.is-earned {
+  background: linear-gradient(165deg, rgba(251, 191, 36, 0.22), rgba(245, 158, 11, 0.08));
+  border-color: rgba(251, 191, 36, 0.55);
+  box-shadow: 0 4px 14px rgba(251, 191, 36, 0.2);
+}
+
+.log-medal-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.log-medal-slot:not(.is-earned) .log-medal-icon {
+  filter: grayscale(1) opacity(0.4);
+}
+
+.log-medal-num {
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.log-medal-slot.is-earned .log-medal-num {
+  color: #fde68a;
+}
+
+.log-arch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.log-arch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  font-size: 12px;
+}
+
+.log-arch-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+}
+
+.log-arch-score {
+  font-weight: 800;
+  color: var(--accent-gold);
+  font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 390px) {
   .hud-top-bar {
     padding: 4px 6px 4px 5px;
@@ -2262,5 +3025,15 @@ dialog.orbita-dialog::backdrop {
   .icon-btn {
     width: 28px;
     height: 28px;
+  }
+
+  .aether-power-btn {
+    padding: 0 7px;
+    font-size: 10px;
+  }
+
+  .resource-pip {
+    padding: 0 5px;
+    font-size: 10px;
   }
 }

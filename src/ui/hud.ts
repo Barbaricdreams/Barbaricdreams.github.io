@@ -1,8 +1,11 @@
 import { ARCHETYPES, getArchetypeMeta, getDailyDateKey } from '../sim/archetypes';
+import { PLANET_TRIALS } from '../sim/trials';
 import {
   ALL_BIOMES,
+  type AetherPowerId,
   type BiomeType,
   type BlessingId,
+  type CaptainsLog,
   type CodexProgress,
   type CosmeticThemeId,
   type EraInfo,
@@ -15,6 +18,10 @@ import {
   type SavedPlanet,
   type ThemeUnlockInfo,
   type TileInspection,
+  type TilePack,
+  type TilePackId,
+  type TrialDefinition,
+  type TrialId,
   type WeatherMode,
 } from '../sim/types';
 
@@ -24,8 +31,24 @@ export interface ScreenPosition {
   visible: boolean;
 }
 
-export type FloatingPopupVariant = 'score' | 'evolution' | 'flow' | 'wish' | 'rain';
+export type FloatingPopupVariant =
+  | 'score'
+  | 'evolution'
+  | 'flow'
+  | 'wish'
+  | 'rain'
+  | 'perfect'
+  | 'network'
+  | 'starfall'
+  | 'awaken';
 export type GraphicsQuality = 'ultra' | 'eco';
+export type TitleTab = 'voyage' | 'trials' | 'sandbox';
+
+const POWER_COSTS: Readonly<Record<AetherPowerId, number>> = {
+  flux: 2,
+  raincaller: 3,
+  awaken: 5,
+};
 
 export interface HudCallbacks {
   onSelectHand: (index: number) => void;
@@ -49,9 +72,14 @@ export interface HudCallbacks {
   onDeleteFromGallery: (planetId: string) => void;
   onGetGallery: () => readonly SavedPlanet[];
   onNewPlanet: (archetype?: PlanetArchetype, mode?: GameMode) => void;
+  onStartTrial: (trialId: TrialId) => void;
   onContinueVoyage: () => void;
   onChooseBlessing: (id: BlessingId) => void;
+  onChooseTilePack: (packId: TilePackId) => void;
+  onUseFluxReroll: () => void;
   onToggleRaincaller: () => void;
+  onToggleAwaken: () => void;
+  onGetCaptainsLog: () => CaptainsLog;
   onCloseInspector: () => void;
   onGetEvolutionRecipes: () => readonly EvolutionRecipe[];
   onGetThemeUnlocks: () => readonly ThemeUnlockInfo[];
@@ -249,6 +277,9 @@ export class HudController {
   // Title overlay
   private titleOverlayEl!: HTMLElement;
   private selectedArchetype: PlanetArchetype = 'archipelago';
+  private selectedTrial: TrialId = 'maritime_republic';
+  private titleTab: TitleTab = 'voyage';
+  private titleHasSave = false;
   private titleOpen = false;
 
   // Top bar elements
@@ -262,6 +293,16 @@ export class HudController {
   private timeBtn!: HTMLButtonElement;
   private audioBtn!: HTMLButtonElement;
   private codexBadgeEl!: HTMLElement;
+  private v4StripEl!: HTMLElement;
+  private epochWrapEl!: HTMLButtonElement;
+  private epochLabelEl!: HTMLElement;
+  private epochNumbersEl!: HTMLElement;
+  private epochFillEl!: HTMLElement;
+  private resVitalityEl!: HTMLElement;
+  private resProsperityEl!: HTMLElement;
+  private resAetherEl!: HTMLElement;
+  private worldEventBannerEl!: HTMLElement;
+  private trialTrackerEl!: HTMLElement;
   private wishStripEl!: HTMLElement;
   private blessingStripEl!: HTMLElement;
   private raincallerBannerEl!: HTMLElement;
@@ -281,6 +322,8 @@ export class HudController {
 
   // Modals
   private draftDialog!: HTMLDialogElement;
+  private packDraftDialog!: HTMLDialogElement;
+  private captainsLogDialog!: HTMLDialogElement;
   private codexDialog!: HTMLDialogElement;
   private postcardDialog!: HTMLDialogElement;
   private galleryDialog!: HTMLDialogElement;
@@ -291,7 +334,7 @@ export class HudController {
   private quickPlace = false;
   private graphicsQuality: GraphicsQuality = 'ultra';
   private ringEnabled = false;
-  private raincallerTargeting = false;
+  private targetingPower: 'raincaller' | 'awaken' | null = null;
   private currentWeather: WeatherMode = 'auto';
   private currentTimeLabel = 'Auto';
   private currentTimeHour = 10.5;
@@ -344,7 +387,7 @@ export class HudController {
             </div>
             <div class="hud-stat">
               <span class="hud-stat-label" data-ref="deck-label">Deck</span>
-              <span class="hud-stat-value" data-ref="deck-value">36</span>
+              <span class="hud-stat-value" data-ref="deck-value">18</span>
             </div>
           </div>
 
@@ -361,11 +404,30 @@ export class HudController {
           </div>
         </header>
 
+        <div class="hud-v4-strip hud-interactive" data-ref="v4-strip" aria-label="Epoch progress and living resources">
+          <button type="button" class="epoch-progress-wrap" data-ref="epoch-wrap" data-action="open-pack-draft" aria-label="Epoch Goal Progress">
+            <div class="epoch-progress-head">
+              <span class="epoch-label" data-ref="epoch-label">Epoch 1</span>
+              <span class="epoch-numbers" data-ref="epoch-numbers">0 / 160</span>
+            </div>
+            <div class="epoch-bar-track">
+              <div class="epoch-bar-fill" data-ref="epoch-fill" style="width:0%"></div>
+            </div>
+          </button>
+          <div class="resource-pips" aria-label="Living Resources">
+            <span class="resource-pip is-vitality" title="Vitality"><span class="resource-pip-dot" aria-hidden="true"></span><span data-ref="res-vitality">0</span></span>
+            <span class="resource-pip is-prosperity" title="Prosperity"><span class="resource-pip-dot" aria-hidden="true"></span><span data-ref="res-prosperity">0</span></span>
+            <span class="resource-pip is-aether" title="Aether (Power Fuel)"><span class="resource-pip-dot" aria-hidden="true"></span>⚡<span data-ref="res-aether">0</span></span>
+          </div>
+        </div>
+
+        <div class="world-event-banner hud-interactive" data-ref="world-event-banner" role="status"></div>
+        <div class="trial-tracker-pill hud-interactive" data-ref="trial-tracker" role="status"></div>
         <div class="wish-strip hud-interactive" data-ref="wish-strip" aria-label="World Wishes"></div>
         <div class="blessing-chip-strip hud-interactive" data-ref="blessing-strip" aria-label="Active Planet Blessings"></div>
         <div class="raincaller-banner hud-interactive" data-ref="raincaller-banner" role="status">
-          <span>⛈️ Tap any tile to summon Raincaller</span>
-          <button type="button" class="raincaller-cancel-btn" data-action="toggle-raincaller">Cancel</button>
+          <span data-ref="targeting-banner-text">⛈️ Tap any tile to summon Raincaller</span>
+          <button type="button" class="raincaller-cancel-btn" data-action="cancel-targeting">Cancel</button>
         </div>
       </div>
 
@@ -383,6 +445,8 @@ export class HudController {
       <div class="photo-bar glass-surface hud-interactive" data-ref="photo-bar" aria-label="Photo Mode Studio"></div>
 
       <dialog class="orbita-dialog" data-ref="draft-dialog" closedby="none" aria-labelledby="draft-title"></dialog>
+      <dialog class="orbita-dialog" data-ref="pack-draft-dialog" closedby="none" aria-labelledby="pack-draft-title"></dialog>
+      <dialog class="orbita-dialog" data-ref="captains-log-dialog" closedby="any" aria-labelledby="captains-log-title"></dialog>
       <dialog class="orbita-dialog" data-ref="codex-dialog" closedby="any" aria-labelledby="codex-title"></dialog>
       <dialog class="orbita-dialog" data-ref="postcard-dialog" closedby="any" aria-labelledby="postcard-title"></dialog>
       <dialog class="orbita-dialog" data-ref="gallery-dialog" closedby="any" aria-labelledby="gallery-title"></dialog>
@@ -400,6 +464,16 @@ export class HudController {
     this.timeBtn = this.root.querySelector('[data-action="cycle-time"]') as HTMLButtonElement;
     this.audioBtn = this.root.querySelector('[data-action="toggle-audio"]') as HTMLButtonElement;
     this.codexBadgeEl = this.root.querySelector('[data-ref="codex-badge"]') as HTMLElement;
+    this.v4StripEl = this.root.querySelector('[data-ref="v4-strip"]') as HTMLElement;
+    this.epochWrapEl = this.root.querySelector('[data-ref="epoch-wrap"]') as HTMLButtonElement;
+    this.epochLabelEl = this.root.querySelector('[data-ref="epoch-label"]') as HTMLElement;
+    this.epochNumbersEl = this.root.querySelector('[data-ref="epoch-numbers"]') as HTMLElement;
+    this.epochFillEl = this.root.querySelector('[data-ref="epoch-fill"]') as HTMLElement;
+    this.resVitalityEl = this.root.querySelector('[data-ref="res-vitality"]') as HTMLElement;
+    this.resProsperityEl = this.root.querySelector('[data-ref="res-prosperity"]') as HTMLElement;
+    this.resAetherEl = this.root.querySelector('[data-ref="res-aether"]') as HTMLElement;
+    this.worldEventBannerEl = this.root.querySelector('[data-ref="world-event-banner"]') as HTMLElement;
+    this.trialTrackerEl = this.root.querySelector('[data-ref="trial-tracker"]') as HTMLElement;
     this.wishStripEl = this.root.querySelector('[data-ref="wish-strip"]') as HTMLElement;
     this.blessingStripEl = this.root.querySelector('[data-ref="blessing-strip"]') as HTMLElement;
     this.raincallerBannerEl = this.root.querySelector('[data-ref="raincaller-banner"]') as HTMLElement;
@@ -413,18 +487,26 @@ export class HudController {
     this.photoBarEl.inert = true;
 
     this.draftDialog = this.root.querySelector('[data-ref="draft-dialog"]') as HTMLDialogElement;
+    this.packDraftDialog = this.root.querySelector('[data-ref="pack-draft-dialog"]') as HTMLDialogElement;
+    this.captainsLogDialog = this.root.querySelector('[data-ref="captains-log-dialog"]') as HTMLDialogElement;
     this.codexDialog = this.root.querySelector('[data-ref="codex-dialog"]') as HTMLDialogElement;
     this.postcardDialog = this.root.querySelector('[data-ref="postcard-dialog"]') as HTMLDialogElement;
     this.galleryDialog = this.root.querySelector('[data-ref="gallery-dialog"]') as HTMLDialogElement;
     this.settingsDialog = this.root.querySelector('[data-ref="settings-dialog"]') as HTMLDialogElement;
 
-    // Prevent Esc from dismissing a mandatory Era Blessing Draft while choices remain
+    // Prevent Esc from dismissing mandatory Era Blessing Draft or Epoch Pack Draft while choices remain
     this.draftDialog.addEventListener('cancel', (e) => {
       if (this.lastSnapshot?.pendingBlessingDraft?.length) {
         e.preventDefault();
       }
     });
+    this.packDraftDialog.addEventListener('cancel', (e) => {
+      if (this.lastSnapshot?.pendingPackDraft?.length) {
+        e.preventDefault();
+      }
+    });
 
+    attachDialogLightDismissFallback(this.captainsLogDialog);
     attachDialogLightDismissFallback(this.codexDialog);
     attachDialogLightDismissFallback(this.postcardDialog);
     attachDialogLightDismissFallback(this.galleryDialog);
@@ -442,6 +524,17 @@ export class HudController {
       const action = target.dataset.action;
 
       switch (action) {
+        case 'title-tab': {
+          const tab = target.dataset.tab as TitleTab | undefined;
+          if (tab && tab !== this.titleTab) {
+            this.callbacks.onUiClick?.();
+            this.titleTab = tab;
+            if (this.lastSnapshot) {
+              this.renderTitleOverlay(this.lastSnapshot, this.titleHasSave);
+            }
+          }
+          break;
+        }
         case 'title-continue': {
           this.callbacks.onUiClick?.();
           this.closeTitleScreen();
@@ -454,7 +547,18 @@ export class HudController {
             this.callbacks.onUiClick?.();
             this.selectedArchetype = arch;
             if (this.lastSnapshot) {
-              this.renderTitleOverlay(this.lastSnapshot, target.dataset.hasSave === '1');
+              this.renderTitleOverlay(this.lastSnapshot, this.titleHasSave);
+            }
+          }
+          break;
+        }
+        case 'title-pick-trial': {
+          const trialId = target.dataset.trialId as TrialId | undefined;
+          if (trialId) {
+            this.callbacks.onUiClick?.();
+            this.selectedTrial = trialId;
+            if (this.lastSnapshot) {
+              this.renderTitleOverlay(this.lastSnapshot, this.titleHasSave);
             }
           }
           break;
@@ -465,10 +569,30 @@ export class HudController {
           this.callbacks.onNewPlanet(this.selectedArchetype, 'voyage');
           break;
         }
+        case 'title-start-trial': {
+          this.callbacks.onUiClick?.();
+          this.closeTitleScreen();
+          this.callbacks.onStartTrial(this.selectedTrial);
+          break;
+        }
         case 'title-start-zen': {
           this.callbacks.onUiClick?.();
           this.closeTitleScreen();
           this.callbacks.onNewPlanet(this.selectedArchetype, 'sandbox');
+          break;
+        }
+        case 'open-captains-log': {
+          this.callbacks.onUiClick?.();
+          if (this.lastSnapshot) {
+            this.openCaptainsLog(this.callbacks.onGetCaptainsLog(), this.lastSnapshot);
+          }
+          break;
+        }
+        case 'open-pack-draft': {
+          if (this.lastSnapshot?.pendingPackDraft?.length) {
+            this.callbacks.onUiClick?.();
+            this.openPackDraft(this.lastSnapshot.epoch, this.lastSnapshot.pendingPackDraft);
+          }
           break;
         }
         case 'toggle-mode': {
@@ -524,9 +648,27 @@ export class HudController {
           this.callbacks.onSwapHold();
           break;
         }
+        case 'use-flux': {
+          this.callbacks.onUseFluxReroll();
+          break;
+        }
         case 'toggle-raincaller': {
           this.callbacks.onUiClick?.();
           this.callbacks.onToggleRaincaller();
+          break;
+        }
+        case 'toggle-awaken': {
+          this.callbacks.onUiClick?.();
+          this.callbacks.onToggleAwaken();
+          break;
+        }
+        case 'cancel-targeting': {
+          this.callbacks.onUiClick?.();
+          if (this.targetingPower === 'raincaller') {
+            this.callbacks.onToggleRaincaller();
+          } else if (this.targetingPower === 'awaken') {
+            this.callbacks.onToggleAwaken();
+          }
           break;
         }
         case 'select-sandbox': {
@@ -566,7 +708,8 @@ export class HudController {
           if (msg) this.showToast(msg);
           break;
         }
-        case 'focus-wish': {
+        case 'focus-wish':
+        case 'focus-starfall': {
           const tileId = Number(target.dataset.tileId);
           if (!Number.isNaN(tileId)) {
             this.callbacks.onUiClick?.();
@@ -629,9 +772,11 @@ export class HudController {
     return this.titleOpen;
   }
 
-  public openTitleScreen(snapshot: PlanetSnapshot, hasActiveSave: boolean): void {
+  public openTitleScreen(snapshot: PlanetSnapshot, hasActiveSave: boolean, initialTab?: TitleTab): void {
     this.lastSnapshot = snapshot;
     this.selectedArchetype = snapshot.archetype ?? 'archipelago';
+    this.titleHasSave = hasActiveSave;
+    if (initialTab) this.titleTab = initialTab;
     this.titleOpen = true;
     this.titleOverlayEl.inert = false;
     this.root.classList.add('is-title-open');
@@ -649,6 +794,8 @@ export class HudController {
 
   public closeAllModals(): void {
     if (this.draftDialog.open) this.draftDialog.close();
+    if (this.packDraftDialog.open) this.packDraftDialog.close();
+    if (this.captainsLogDialog.open) this.captainsLogDialog.close();
     if (this.codexDialog.open) this.codexDialog.close();
     if (this.postcardDialog.open) this.postcardDialog.close();
     if (this.galleryDialog.open) this.galleryDialog.close();
@@ -661,23 +808,41 @@ export class HudController {
     const dailyKey = getDailyDateKey();
     const selectedMeta = getArchetypeMeta(this.selectedArchetype);
     const canContinue = hasActiveSave && !snapshot.isComplete;
-    const hasSaveFlag = canContinue ? '1' : '0';
+    const log = snapshot.captainsLog;
+    const completedSet = new Set(log.completedTrials);
 
     const continueHtml = canContinue
       ? `<button type="button" class="title-continue-btn" data-action="title-continue">
           <span class="title-continue-main">
-            <span class="title-continue-label">▶ Continue Voyage</span>
-            <span class="title-continue-meta">${escapeHtml(snapshot.planetName)} · Era ${snapshot.era.numeral} · ${Math.round(snapshot.stats.harmony)}% Harmony</span>
+            <span class="title-continue-label">▶ Continue ${snapshot.activeTrial ? `Trial ${snapshot.activeTrial.numeral}` : 'Voyage'}</span>
+            <span class="title-continue-meta">${escapeHtml(snapshot.planetName)} · Epoch ${snapshot.epoch} · ${Math.round(snapshot.stats.harmony)}% Harmony</span>
           </span>
           <span aria-hidden="true">→</span>
         </button>`
       : '';
 
-    const cardsHtml = ARCHETYPES.map((arch) => {
+    const tabsHtml = `
+      <div class="title-tabs" role="tablist" aria-label="Game Modes">
+        <button type="button" class="title-tab-btn ${this.titleTab === 'voyage' ? 'is-active' : ''}"
+          role="tab" aria-selected="${this.titleTab === 'voyage'}" data-action="title-tab" data-tab="voyage">
+          Voyage
+        </button>
+        <button type="button" class="title-tab-btn ${this.titleTab === 'trials' ? 'is-active' : ''}"
+          role="tab" aria-selected="${this.titleTab === 'trials'}" data-action="title-tab" data-tab="trials">
+          Trials <span class="title-tab-badge">${log.completedTrials.length}/5</span>
+        </button>
+        <button type="button" class="title-tab-btn ${this.titleTab === 'sandbox' ? 'is-active' : ''}"
+          role="tab" aria-selected="${this.titleTab === 'sandbox'}" data-action="title-tab" data-tab="sandbox">
+          Sandbox
+        </button>
+      </div>
+    `;
+
+    const archetypeStripHtml = ARCHETYPES.map((arch) => {
       const isSelected = arch.id === this.selectedArchetype;
       return `<button type="button" class="archetype-card ${isSelected ? 'is-selected' : ''}"
         style="--arch-accent:${arch.accentColor}"
-        data-action="title-pick-archetype" data-archetype="${arch.id}" data-has-save="${hasSaveFlag}"
+        data-action="title-pick-archetype" data-archetype="${arch.id}"
         aria-pressed="${isSelected}">
         <span class="archetype-card-top">
           <span class="archetype-icon" aria-hidden="true">${arch.icon}</span>
@@ -688,35 +853,96 @@ export class HudController {
       </button>`;
     }).join('');
 
-    this.titleOverlayEl.innerHTML = `
-      <div class="title-hero">
-        <span class="title-badge">✦ ORBITA 3.0</span>
-        <h1 class="title-logo">ORBITA</h1>
-        <p class="title-subtitle">Living Pocket Planet</p>
-      </div>
-
-      <div class="title-card glass-surface hud-interactive">
-        ${continueHtml}
+    let tabBodyHtml = '';
+    if (this.titleTab === 'voyage') {
+      tabBodyHtml = `
         <div class="title-section-row">
           <span class="title-section-label">Choose Planet Archetype</span>
           <span class="title-daily-chip">Daily · ${escapeHtml(dailyKey)}</span>
         </div>
         <div class="archetype-strip" role="listbox" aria-label="Planet Archetypes">
-          ${cardsHtml}
+          ${archetypeStripHtml}
         </div>
         <div class="setting-desc" style="padding: 0 2px;">${escapeHtml(selectedMeta.description)}</div>
         <div class="title-actions-row">
           <button type="button" class="btn-primary" data-action="title-start-voyage">
             Launch ${escapeHtml(selectedMeta.name)}
           </button>
-          <button type="button" class="btn-secondary" style="flex: 0.65;" data-action="title-start-zen">
-            Zen Sandbox
+        </div>
+      `;
+    } else if (this.titleTab === 'trials') {
+      const selectedTrialDef =
+        PLANET_TRIALS.find((t) => t.id === this.selectedTrial) ?? PLANET_TRIALS[0];
+      const trialsHtml = PLANET_TRIALS.map((trial) => {
+        const isSelected = trial.id === this.selectedTrial;
+        const won = completedSet.has(trial.id);
+        return `<button type="button" class="trial-card ${isSelected ? 'is-selected' : ''}"
+          style="--trial-accent:${trial.accentColor}"
+          data-action="title-pick-trial" data-trial-id="${trial.id}" aria-pressed="${isSelected}">
+          <span class="trial-card-icon" aria-hidden="true">${trial.icon}</span>
+          <span class="trial-card-body">
+            <span class="trial-card-top">
+              <span class="trial-card-name">Trial ${trial.numeral} · ${escapeHtml(trial.name)}</span>
+              <span class="trial-card-meta">
+                <span class="trial-limit-chip">${trial.deckLimit} tiles</span>
+                ${won ? `<span class="trial-medal-badge">🏅 Gold</span>` : ''}
+              </span>
+            </span>
+            <span class="trial-card-goal">${escapeHtml(trial.goalSummary)}</span>
+          </span>
+        </button>`;
+      }).join('');
+
+      tabBodyHtml = `
+        <div class="title-section-row">
+          <span class="title-section-label">5 Handcrafted Planet Trials</span>
+          <span class="title-daily-chip">🏅 ${log.completedTrials.length}/5 Gold</span>
+        </div>
+        <div class="trials-list" role="listbox" aria-label="Planet Trials">
+          ${trialsHtml}
+        </div>
+        <div class="title-actions-row">
+          <button type="button" class="btn-primary" data-action="title-start-trial">
+            Begin Trial ${selectedTrialDef.numeral}: ${escapeHtml(selectedTrialDef.name)}
           </button>
         </div>
+      `;
+    } else {
+      tabBodyHtml = `
+        <div class="title-section-row">
+          <span class="title-section-label">Zen Sandbox Starter World</span>
+          <span class="title-daily-chip">Unlimited Tiles</span>
+        </div>
+        <div class="archetype-strip" role="listbox" aria-label="Sandbox Archetypes">
+          ${archetypeStripHtml}
+        </div>
+        <div class="setting-desc" style="padding: 0 2px;">Sculpt freely with all 10 biomes, Photo Mode Studio, planetary rings & weather controls.</div>
+        <div class="title-actions-row">
+          <button type="button" class="btn-primary" data-action="title-start-zen">
+            Open ${escapeHtml(selectedMeta.name)} Sandbox
+          </button>
+        </div>
+      `;
+    }
+
+    this.titleOverlayEl.innerHTML = `
+      <div class="title-hero">
+        <span class="title-badge">✦ ORBITA 4.0</span>
+        <h1 class="title-logo">ORBITA</h1>
+        <p class="title-subtitle">Living Pocket Planet</p>
+      </div>
+
+      <div class="title-card glass-surface hud-interactive">
+        ${continueHtml}
+        ${tabsHtml}
+        ${tabBodyHtml}
         <div class="title-meta-footer">
-          <span>★ ${snapshot.codex.totalStars} Mastery Stars</span>
+          <button type="button" class="title-log-btn" data-action="open-captains-log">
+            🧭 Captain's Log
+          </button>
+          <span>★ ${snapshot.codex.totalStars} Stars</span>
           <span>•</span>
-          <span>${snapshot.codex.discoveredEvolutions.length}/${snapshot.codex.totalEvolutions} Evolutions</span>
+          <span>${snapshot.codex.discoveredEvolutions.length}/${snapshot.codex.totalEvolutions} Evo</span>
         </div>
       </div>
     `;
@@ -777,10 +1003,22 @@ export class HudController {
     window.setTimeout(remove, 1300);
   }
 
-  public setRaincallerTargeting(active: boolean): void {
-    this.raincallerTargeting = active;
-    this.raincallerBannerEl.classList.toggle('is-visible', active);
+  public setTargetingPower(power: 'raincaller' | 'awaken' | null): void {
+    this.targetingPower = power;
+    const textEl = this.raincallerBannerEl.querySelector<HTMLElement>('[data-ref="targeting-banner-text"]');
+    if (textEl) {
+      textEl.textContent =
+        power === 'awaken'
+          ? '☀️ Tap any placed tile for Awaken Surge (5⚡)'
+          : '⛈️ Tap any tile to summon Raincaller (3⚡)';
+    }
+    this.raincallerBannerEl.classList.toggle('is-visible', power !== null);
+    this.raincallerBannerEl.classList.toggle('is-awaken', power === 'awaken');
     this.renderDock();
+  }
+
+  public setRaincallerTargeting(active: boolean): void {
+    this.setTargetingPower(active ? 'raincaller' : null);
   }
 
   public showInspector(info: TileInspection): void {
@@ -949,13 +1187,90 @@ export class HudController {
 
     // Mode pill
     const isSandbox = snapshot.mode === 'sandbox';
-    this.modeBtn.textContent = isSandbox ? 'Zen' : 'Voyage';
+    this.modeBtn.textContent = snapshot.activeTrial ? `Trial ${snapshot.activeTrial.numeral}` : isSandbox ? 'Zen' : 'Voyage';
     this.modeBtn.classList.toggle('is-sandbox', isSandbox);
 
+    // v4 Epoch Goal Bar + 3 Living Resource Pips
+    const showV4Strip = snapshot.mode === 'voyage';
+    this.v4StripEl.style.display = showV4Strip ? 'flex' : 'none';
+    if (showV4Strip) {
+      const span = Math.max(1, snapshot.epochGoal - snapshot.epochPrevGoal);
+      const rawPct = ((snapshot.stats.score - snapshot.epochPrevGoal) / span) * 100;
+      const pct = Math.max(0, Math.min(100, Math.round(rawPct)));
+      const hasPendingPack = Boolean(snapshot.pendingPackDraft && snapshot.pendingPackDraft.length > 0);
+      this.epochLabelEl.textContent = hasPendingPack
+        ? `✦ Draft Ready!`
+        : `Epoch ${snapshot.epoch}`;
+      this.epochNumbersEl.textContent = `${snapshot.stats.score} / ${snapshot.epochGoal}`;
+      this.epochFillEl.style.width = `${hasPendingPack ? 100 : pct}%`;
+      this.epochWrapEl.classList.toggle('is-close', pct >= 78 || hasPendingPack);
+      this.epochWrapEl.classList.toggle('is-clickable', hasPendingPack);
+
+      this.resVitalityEl.textContent = String(snapshot.resources.vitality);
+      this.resProsperityEl.textContent = String(snapshot.resources.prosperity);
+      this.resAetherEl.textContent = String(snapshot.resources.aether);
+    }
+
     this.updateAudioButton();
+    this.renderWorldEvent(snapshot);
+    this.renderTrialTracker(snapshot);
     this.renderWishes(snapshot);
     this.renderBlessingChips(snapshot);
     this.renderDock();
+  }
+
+  private renderWorldEvent(snapshot: PlanetSnapshot): void {
+    const ev = snapshot.activeWorldEvent;
+    if (!ev || snapshot.mode !== 'voyage') {
+      this.worldEventBannerEl.classList.remove('is-visible');
+      this.worldEventBannerEl.innerHTML = '';
+      return;
+    }
+
+    const firstShard = snapshot.starfallShards[0];
+    const focusBtn = firstShard
+      ? `<button type="button" class="event-focus-btn" data-action="focus-starfall" data-tile-id="${firstShard.tileId}">☄️ Focus</button>`
+      : '';
+
+    this.worldEventBannerEl.style.setProperty('--event-accent', ev.accentColor);
+    this.worldEventBannerEl.innerHTML = `
+      <div class="world-event-left">
+        <span aria-hidden="true">${ev.icon}</span>
+        <span class="world-event-name">${escapeHtml(ev.name)}</span>
+        <span class="world-event-desc">${escapeHtml(ev.description)}</span>
+      </div>
+      <div class="world-event-right">
+        ${focusBtn}
+        <span class="world-event-turns">${ev.turnsRemaining}t</span>
+      </div>
+    `;
+    this.worldEventBannerEl.classList.add('is-visible');
+  }
+
+  private renderTrialTracker(snapshot: PlanetSnapshot): void {
+    const trial = snapshot.activeTrial;
+    const prog = snapshot.trialProgress;
+    if (!trial || !prog || snapshot.mode !== 'voyage') {
+      this.trialTrackerEl.classList.remove('is-visible');
+      this.trialTrackerEl.innerHTML = '';
+      return;
+    }
+
+    const objsHtml = prog.objectives
+      .map(
+        (obj) =>
+          `<span class="trial-obj-chip ${obj.met ? 'is-met' : ''}">${obj.met ? '✓ ' : ''}${escapeHtml(obj.label)} ${obj.current}/${obj.target}</span>`
+      )
+      .join('');
+
+    this.trialTrackerEl.innerHTML = `
+      <div class="trial-tracker-head">
+        <span>${trial.icon} Trial ${trial.numeral}: ${escapeHtml(trial.name)}</span>
+        <span>${prog.completed ? '🏅 Complete!' : `${snapshot.deckRemaining} tiles left`}</span>
+      </div>
+      <div class="trial-tracker-objs">${objsHtml}</div>
+    `;
+    this.trialTrackerEl.classList.add('is-visible');
   }
 
   private renderWishes(snapshot: PlanetSnapshot): void {
@@ -1006,12 +1321,12 @@ export class HudController {
         ? `×${flow.multiplier}`
         : `×${flow.multiplier.toFixed(1)}`;
 
-      const pwr = snapshot.activePower;
-      const rainLabel = this.raincallerTargeting
-        ? '⛈️ Tap Planet...'
-        : pwr.ready
-          ? '⛈️ Raincaller Ready!'
-          : `⛈️ Raincaller ${pwr.charge}/${pwr.maxCharge}`;
+      const aether = snapshot.resources.aether;
+      const canFlux = aether >= POWER_COSTS.flux && snapshot.deckRemaining > 0;
+      const canRain = aether >= POWER_COSTS.raincaller || snapshot.activePower.ready;
+      const canAwaken = aether >= POWER_COSTS.awaken;
+      const rainTargeting = this.targetingPower === 'raincaller';
+      const awakenTargeting = this.targetingPower === 'awaken';
 
       const handCards = [0, 1, 2]
         .map((idx) => {
@@ -1044,14 +1359,28 @@ export class HudController {
       this.dockPanelEl.innerHTML = `
         <div class="voyage-power-bar">
           <div class="flow-pill ${isHot ? 'is-hot' : ''}" aria-label="Flow combo multiplier ${multLabel}">
-            <span>⚡ ${multLabel} FLOW</span>
+            <span>⚡ ${multLabel}</span>
             <span class="flow-meter"><span class="flow-meter-fill" style="width:${flowPct}%"></span></span>
           </div>
-          <button type="button" class="raincaller-btn ${pwr.ready ? 'is-ready' : ''} ${this.raincallerTargeting ? 'is-targeting' : ''}"
-            data-action="toggle-raincaller" ${pwr.ready || this.raincallerTargeting ? '' : 'disabled'}
-            aria-pressed="${this.raincallerTargeting}">
-            ${rainLabel}
-          </button>
+          <div class="aether-powers-group" role="group" aria-label="Aether Powers">
+            <button type="button" class="aether-power-btn ${canFlux ? 'is-affordable' : ''}"
+              data-action="use-flux" ${canFlux ? '' : 'disabled'}
+              title="Flux Reroll (2 Aether): Refresh all 3 cards in hand">
+              <span>🔄 Flux</span><span class="power-cost-tag">${POWER_COSTS.flux}⚡</span>
+            </button>
+            <button type="button" class="aether-power-btn is-rain ${canRain ? 'is-affordable' : ''} ${rainTargeting ? 'is-targeting' : ''}"
+              data-action="toggle-raincaller" ${canRain || rainTargeting ? '' : 'disabled'}
+              aria-pressed="${rainTargeting}"
+              title="Raincaller (3 Aether): Irrigate tiles & cool Volcanoes">
+              <span>⛈️ Rain</span><span class="power-cost-tag">${snapshot.activePower.ready && aether < POWER_COSTS.raincaller ? 'Free' : `${POWER_COSTS.raincaller}⚡`}</span>
+            </button>
+            <button type="button" class="aether-power-btn is-awaken ${canAwaken ? 'is-affordable' : ''} ${awakenTargeting ? 'is-targeting' : ''}"
+              data-action="toggle-awaken" ${canAwaken || awakenTargeting ? '' : 'disabled'}
+              aria-pressed="${awakenTargeting}"
+              title="Awaken Surge (5 Aether): Double-score a placed tile's synergies">
+              <span>☀️ Awaken</span><span class="power-cost-tag">${POWER_COSTS.awaken}⚡</span>
+            </button>
+          </div>
         </div>
         <div class="voyage-row">
           ${handCards}
@@ -1115,20 +1444,54 @@ export class HudController {
     const title = isErase ? 'Erase Tile' : BIOME_META[preview.biome!].label;
     const icon = getBiomeIconSvg(isErase ? 'eraser' : preview.biome!);
 
-    const reasonsHtml = preview.reasons
-      .slice(0, 4)
+    const tensionChipsHtml = (preview.tensions ?? [])
+      .slice(0, 3)
       .map(
-        (r) =>
-          `<span class="preview-chip">${escapeHtml(r.label)} ${r.points >= 0 ? `+${r.points}` : r.points}</span>`
+        (t) =>
+          `<span class="preview-chip is-tension">⚠ ${escapeHtml(t.label)} ${t.points}</span>`
       )
       .join('');
+
+    const positiveReasons = preview.reasons.filter((r) => r.points >= 0);
+    const reasonsHtml = positiveReasons
+      .slice(0, 4)
+      .map((r) => {
+        const isSpecial =
+          r.label.toLowerCase().includes('steam') ||
+          r.label.toLowerCase().includes('clear') ||
+          r.label.toLowerCase().includes('lush');
+        return `<span class="preview-chip ${isSpecial ? 'is-bonus' : ''}">${escapeHtml(r.label)} +${r.points}</span>`;
+      })
+      .join('');
+
+    const combinedChips = `${tensionChipsHtml}${reasonsHtml}`;
 
     const evoHtml = preview.triggeredEvolutions
       .slice(0, 2)
       .map((evo) => `<div class="preview-evo">✨ Evolves to ${escapeHtml(evo.label)}</div>`)
       .join('');
 
-    const scoreBadge = isErase ? '' : `<span class="preview-score">+${preview.totalPoints}</span>`;
+    const perfectRingHtml =
+      !isErase && preview.perfectRingTileIds && preview.perfectRingTileIds.length > 0
+        ? `<div class="preview-perfect-ring">✦ PERFECT RING! +${45 * preview.perfectRingTileIds.length} & +${preview.perfectRingTileIds.length} Tile</div>`
+        : '';
+
+    const starfallHtml =
+      !isErase && preview.starfallHarvested
+        ? `<div class="preview-starfall">☄️ STARFALL HARVEST! +70 · +3 Tiles · +3⚡</div>`
+        : '';
+
+    const resDelta = preview.resourceDelta;
+    const resParts: string[] = [];
+    if (!isErase && resDelta) {
+      if (resDelta.vitality > 0) resParts.push(`<span class="preview-res-chip is-vitality">+${resDelta.vitality} Vitality</span>`);
+      if (resDelta.prosperity > 0) resParts.push(`<span class="preview-res-chip is-prosperity">+${resDelta.prosperity} Prosperity</span>`);
+      if (resDelta.aether > 0) resParts.push(`<span class="preview-res-chip is-aether">+${resDelta.aether}⚡ Aether</span>`);
+    }
+    const resRowHtml = resParts.length > 0 ? `<div class="preview-res-row">${resParts.join(' · ')}</div>` : '';
+
+    const scoreSign = preview.totalPoints >= 0 ? `+${preview.totalPoints}` : String(preview.totalPoints);
+    const scoreBadge = isErase ? '' : `<span class="preview-score">${scoreSign}</span>`;
     const leyTag =
       !isErase && preview.leyMultiplier > 1
         ? `<span class="preview-ley-tag">${preview.leyMultiplier}× Ley</span>`
@@ -1143,8 +1506,11 @@ export class HudController {
         </div>
         ${scoreBadge}
       </div>
-      ${reasonsHtml ? `<div class="preview-reasons">${reasonsHtml}</div>` : ''}
+      ${combinedChips ? `<div class="preview-reasons">${combinedChips}</div>` : ''}
+      ${perfectRingHtml}
+      ${starfallHtml}
       ${evoHtml}
+      ${resRowHtml}
       <div class="preview-actions">
         <button type="button" class="preview-btn-confirm ${isErase ? 'is-erase' : ''}" data-action="confirm-preview">
           ${isErase ? 'Erase' : 'Place Tile'}
@@ -1220,6 +1586,198 @@ export class HudController {
 
     if (!this.draftDialog.open) {
       this.draftDialog.showModal();
+    }
+  }
+
+  public openPackDraft(epoch: number, choices: readonly TilePack[]): void {
+    if (choices.length === 0) return;
+
+    const cardsHtml = choices
+      .map((pack, idx) => {
+        const counts = new Map<BiomeType, number>();
+        for (const b of pack.biomes) {
+          counts.set(b, (counts.get(b) ?? 0) + 1);
+        }
+        const biomePills = Array.from(counts.entries())
+          .map(
+            ([b, count]) =>
+              `<span class="pack-biome-pill" title="${BIOME_META[b].label}">${getBiomeIconSvg(b)}<span>×${count}</span></span>`
+          )
+          .join('');
+
+        return `<button type="button" class="pack-choice-card"
+          style="--pack-accent:${pack.accentColor}"
+          data-pack-choice="${pack.id}" ${idx === 0 ? 'autofocus' : ''}>
+          <div class="pack-card-top">
+            <span class="pack-card-icon" aria-hidden="true">${pack.icon}</span>
+            <span class="pack-count-badge">+${pack.biomes.length} Tiles</span>
+          </div>
+          <div class="pack-card-name">${escapeHtml(pack.name)}</div>
+          <div class="pack-card-sub">${escapeHtml(pack.subtitle)}</div>
+          <div class="pack-biome-list">${biomePills}</div>
+        </button>`;
+      })
+      .join('');
+
+    this.packDraftDialog.innerHTML = `
+      <div class="draft-header-wrap">
+        <span class="draft-era-kicker">✦ EPOCH ${epoch} UNLOCKED</span>
+        <h1 id="pack-draft-title" class="dialog-title">Draft a Tile Pack</h1>
+        <p class="draft-sub">Choose 1 of 2 themed packs to shuffle into your deck</p>
+      </div>
+      <div class="dialog-body">
+        <div class="pack-cards-grid">${cardsHtml}</div>
+      </div>
+    `;
+
+    this.packDraftDialog.onclick = (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-pack-choice]');
+      if (!btn) return;
+      const packId = btn.dataset.packChoice as TilePackId | undefined;
+      if (!packId) return;
+      this.packDraftDialog.close();
+      this.callbacks.onChooseTilePack(packId);
+    };
+
+    if (!this.packDraftDialog.open) {
+      this.packDraftDialog.showModal();
+    }
+  }
+
+  public openCaptainsLog(log: CaptainsLog, snapshot: PlanetSnapshot): void {
+    const completedSet = new Set(log.completedTrials);
+
+    const medalsHtml = PLANET_TRIALS.map((t) => {
+      const earned = completedSet.has(t.id);
+      return `<div class="log-medal-slot ${earned ? 'is-earned' : ''}" title="Trial ${t.numeral}: ${escapeHtml(t.name)}">
+        <span class="log-medal-icon" aria-hidden="true">${earned ? '🏅' : t.icon}</span>
+        <span class="log-medal-num">${t.numeral}</span>
+      </div>`;
+    }).join('');
+
+    const archRowsHtml = ARCHETYPES.map((arch) => {
+      const best = log.bestScoresByArchetype[arch.id] ?? 0;
+      return `<div class="log-arch-row">
+        <span class="log-arch-name"><span aria-hidden="true">${arch.icon}</span>${escapeHtml(arch.name)}</span>
+        <span class="log-arch-score">${best > 0 ? best.toLocaleString() : '—'}</span>
+      </div>`;
+    }).join('');
+
+    const flowStr = Number.isInteger(log.highestFlow)
+      ? `×${log.highestFlow}`
+      : `×${log.highestFlow.toFixed(1)}`;
+
+    this.captainsLogDialog.innerHTML = `
+      <div class="dialog-header">
+        <h1 id="captains-log-title" class="dialog-title">🧭 Captain's Log</h1>
+        <form method="dialog">
+          <button type="submit" class="dialog-close-btn" aria-label="Close">✕</button>
+        </form>
+      </div>
+      <div class="dialog-body">
+        <div class="guide-section-title">Trial Gold Medals (${log.completedTrials.length} / ${PLANET_TRIALS.length})</div>
+        <div class="log-medals-row">${medalsHtml}</div>
+
+        <div class="guide-section-title">Voyage Records</div>
+        <div class="postcard-grid">
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${log.highestScore.toLocaleString()}</div>
+            <div class="postcard-stat-lbl">Best Score</div>
+          </div>
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${log.longestTradeRoute > 0 ? `${log.longestTradeRoute} tiles` : '—'}</div>
+            <div class="postcard-stat-lbl">Longest Trade Route</div>
+          </div>
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${flowStr}</div>
+            <div class="postcard-stat-lbl">Highest Flow</div>
+          </div>
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${snapshot.codex.discoveredEvolutions.length}/${snapshot.codex.totalEvolutions}</div>
+            <div class="postcard-stat-lbl">Evolutions</div>
+          </div>
+        </div>
+
+        <div class="guide-section-title">Best Scores by Archetype</div>
+        <div class="log-arch-list">${archRowsHtml}</div>
+      </div>
+    `;
+
+    if (!this.captainsLogDialog.open) {
+      this.captainsLogDialog.showModal();
+    }
+  }
+
+  public openTrialVictory(trial: TrialDefinition, snapshot: PlanetSnapshot): void {
+    const idx = PLANET_TRIALS.findIndex((t) => t.id === trial.id);
+    const nextTrial = idx >= 0 && idx + 1 < PLANET_TRIALS.length ? PLANET_TRIALS[idx + 1] : null;
+
+    this.postcardDialog.innerHTML = `
+      <div class="draft-header-wrap">
+        <span class="draft-era-kicker">🏅 GOLD MEDAL EARNED</span>
+        <h1 id="postcard-title" class="dialog-title">Trial ${trial.numeral} Complete!</h1>
+        <p class="draft-sub">${trial.icon} ${escapeHtml(trial.name)} — ${escapeHtml(trial.goalSummary)}</p>
+      </div>
+      <div class="dialog-body">
+        <div class="postcard-grid">
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${snapshot.stats.score.toLocaleString()}</div>
+            <div class="postcard-stat-lbl">Final Score</div>
+          </div>
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${Math.round(snapshot.stats.harmony)}%</div>
+            <div class="postcard-stat-lbl">Harmony</div>
+          </div>
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${snapshot.deckRemaining}</div>
+            <div class="postcard-stat-lbl">Tiles Spared</div>
+          </div>
+          <div class="postcard-stat">
+            <div class="postcard-stat-val">${snapshot.captainsLog.completedTrials.length}/5</div>
+            <div class="postcard-stat-lbl">Gold Medals</div>
+          </div>
+        </div>
+
+        ${
+          nextTrial
+            ? `<button type="button" class="btn-primary" data-trial-next="${nextTrial.id}">
+                Next: Trial ${nextTrial.numeral} — ${escapeHtml(nextTrial.name)} →
+              </button>`
+            : `<button type="button" class="btn-primary" data-trial-action="open-log">
+                🏆 View Captain's Log (All Medals)
+              </button>`
+        }
+        <div class="modal-btn-row">
+          <button type="button" class="btn-secondary" data-trial-action="export-png">📸 Save Postcard</button>
+          <button type="button" class="btn-secondary" data-trial-action="open-trials">All Trials</button>
+        </div>
+      </div>
+    `;
+
+    this.postcardDialog.onclick = (e) => {
+      const nextBtn = (e.target as HTMLElement).closest<HTMLElement>('[data-trial-next]');
+      if (nextBtn && nextBtn.dataset.trialNext) {
+        const nextId = nextBtn.dataset.trialNext as TrialId;
+        this.postcardDialog.close();
+        this.callbacks.onStartTrial(nextId);
+        return;
+      }
+      const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-trial-action]');
+      if (!btn) return;
+      const act = btn.dataset.trialAction;
+      if (act === 'export-png') {
+        this.callbacks.onExportPostcard();
+      } else if (act === 'open-trials') {
+        this.postcardDialog.close();
+        if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, false, 'trials');
+      } else if (act === 'open-log') {
+        this.postcardDialog.close();
+        if (this.lastSnapshot) this.openCaptainsLog(this.callbacks.onGetCaptainsLog(), this.lastSnapshot);
+      }
+    };
+
+    if (!this.postcardDialog.open) {
+      this.postcardDialog.showModal();
     }
   }
 
@@ -1510,17 +2068,20 @@ export class HudController {
             aria-checked="${!this.muted}" data-setting="sound" aria-label="Toggle Soundscape"></button>
         </div>
 
-        <div class="guide-section-title">Controls</div>
+        <div class="guide-section-title">Controls & Strategy</div>
         <ul class="guide-list">
-          <li class="guide-item"><strong>Pinch Close (Macro Diorama):</strong> Smoothly tilts the horizon to admire cottages, lanterns, rings & waterfalls.</li>
-          <li class="guide-item"><strong>Tap Empty Tile:</strong> Preview 3D Synergy Arcs, tap again or press Place to build.</li>
-          <li class="guide-item"><strong>Tap Placed Tile:</strong> Inspect climate, population & next evolution hint.</li>
-          <li class="guide-item"><strong>Raincaller:</strong> Charges every 6 placements to summon a localized rainstorm.</li>
+          <li class="guide-item"><strong>Tap Empty Tile:</strong> Preview 3D Synergy & coral Tension arcs; surround any tile cleanly for a <strong>Perfect Ring (+45)</strong>!</li>
+          <li class="guide-item"><strong>Aether Powers:</strong> Spend ⚡ Aether on <strong>Flux (2⚡)</strong>, <strong>Raincaller (3⚡)</strong>, or <strong>Awaken Surge (5⚡)</strong>.</li>
+          <li class="guide-item"><strong>Macro Networks:</strong> Connect 2+ Harbors across Ocean for <strong>Sea Trade Routes</strong> or link Pentagon Ley Nodes for <strong>Ley Lines</strong>.</li>
+          <li class="guide-item"><strong>Pinch Close:</strong> Smoothly tilts the horizon into 32° Macro Diorama view.</li>
         </ul>
 
-        <button type="button" class="btn-primary" data-setting="enter-photo">📸 Open Photo Mode Studio</button>
         <div class="modal-btn-row">
-          <button type="button" class="btn-secondary" data-setting="open-title">Title & Archetypes</button>
+          <button type="button" class="btn-primary" data-setting="enter-photo">📸 Photo Studio</button>
+          <button type="button" class="btn-secondary" data-setting="open-log">🧭 Captain's Log</button>
+        </div>
+        <div class="modal-btn-row">
+          <button type="button" class="btn-secondary" data-setting="open-title">Title & Trials</button>
           <button type="button" class="btn-secondary" data-setting="new-planet">Quick Reset</button>
         </div>
       </div>
@@ -1563,6 +2124,11 @@ export class HudController {
       } else if (setting === 'enter-photo') {
         this.settingsDialog.close();
         this.setPhotoMode(true);
+      } else if (setting === 'open-log') {
+        this.settingsDialog.close();
+        if (this.lastSnapshot) {
+          this.openCaptainsLog(this.callbacks.onGetCaptainsLog(), this.lastSnapshot);
+        }
       } else if (setting === 'open-title') {
         this.settingsDialog.close();
         if (this.lastSnapshot) this.openTitleScreen(this.lastSnapshot, !this.lastSnapshot.isComplete);

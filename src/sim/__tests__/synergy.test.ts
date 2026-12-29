@@ -140,7 +140,7 @@ describe('Synergy, Evolutions, Climate, Wishes & Persistence', () => {
     const state = new PlanetState({ seed: 108, mode: 'voyage', storage: null });
     const initial = state.getSnapshot();
     expect(initial.hand.length).toBe(3);
-    expect(initial.deckRemaining).toBe(36);
+    expect(initial.deckRemaining).toBe(18);
     expect(initial.wishes.length).toBeGreaterThanOrEqual(1);
 
     // Hold swap keeps total remaining tiles constant
@@ -148,7 +148,7 @@ describe('Synergy, Evolutions, Climate, Wishes & Persistence', () => {
     expect(state.swapHold()).toBe(true);
     const afterHold = state.getSnapshot();
     expect(afterHold.holdSlot).toBe(heldBiome);
-    expect(afterHold.deckRemaining).toBe(36);
+    expect(afterHold.deckRemaining).toBe(18);
 
     // Complete initial biome_target wish -> awards extra tiles to deck
     const wish = afterHold.wishes[0];

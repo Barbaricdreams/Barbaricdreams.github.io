@@ -1,17 +1,35 @@
 import { findConnectedCluster, getTilesWithinSteps } from '../math/spherical';
 import { hasBlessing } from './blessings';
+import {
+  isEclipseBoostedBiome,
+  isMonsoonBoostedBiome,
+  STARFALL_BONUS_AETHER,
+  STARFALL_BONUS_SCORE,
+} from './events';
 import type {
+  ActiveWorldEvent,
   BiomeType,
   BlessingId,
   EvolutionRecipe,
   EvolutionState,
   EvolutionTrigger,
   PlacementPreview,
+  ResourcePool,
+  StarfallShard,
   SynergyLink,
   SynergyReason,
   TileCell,
   TileState,
 } from './types';
+
+export interface PreviewWorldContext {
+  readonly activeWorldEvent?: ActiveWorldEvent | null;
+  readonly starfallShards?: readonly StarfallShard[];
+}
+
+export const PERFECT_RING_BONUS_SCORE = 45;
+export const PERFECT_RING_BONUS_TILES = 1;
+export const PERFECT_RING_BONUS_AETHER = 2;
 
 export const BIOME_LABELS: Readonly<Record<BiomeType, string>> = {
   ocean: 'Ocean',
@@ -175,13 +193,13 @@ const BASE_POINTS: Readonly<Record<BiomeType, number>> = {
 const ADJACENCY_POINTS: Readonly<Record<BiomeType, Partial<Record<BiomeType, number>>>> = {
   ocean: { ocean: 4, village: 8, desert: 6, meadow: 5, mountain: 4, volcano: 8, sanctuary: 10 },
   meadow: { meadow: 5, windmill: 10, village: 8, ocean: 6, forest: 6, mountain: 5, volcano: 15, sanctuary: 8 },
-  forest: { forest: 8, mountain: 6, meadow: 6, village: 5, ocean: 4, volcano: 15, sanctuary: 10 },
+  forest: { forest: 8, mountain: 6, meadow: 6, village: 5, ocean: 4, sanctuary: 10 },
   mountain: { mountain: 8, forest: 6, observatory: 8, ocean: 5, meadow: 5, volcano: 8, sanctuary: 10 },
   desert: { desert: 4, ocean: 12, mountain: 5, village: 3, volcano: 6, sanctuary: 8 },
   village: { meadow: 10, windmill: 12, ocean: 8, forest: 6, village: 6, sanctuary: 10 },
   windmill: { meadow: 12, village: 12, mountain: 6, sanctuary: 6 },
   observatory: { mountain: 14, forest: 6, village: 6, ocean: 4, sanctuary: 14, volcano: 8 },
-  volcano: { meadow: 15, forest: 15, ocean: 10, mountain: 8, desert: 6, sanctuary: 8 },
+  volcano: { meadow: 15, ocean: 10, mountain: 8, desert: 6, sanctuary: 8 },
   sanctuary: { ocean: 12, forest: 10, mountain: 10, observatory: 14, meadow: 8, village: 8, volcano: 8, sanctuary: 10 },
 };
 
@@ -515,6 +533,140 @@ export function getTileSynergyLinks(
   return links;
 }
 
+const EMPTY_RESOURCES: ResourcePool = { vitality: 0, prosperity: 0, aether: 0 };
+
+function isVolcanoCooled(
+  cells: readonly TileCell[],
+  tiles: readonly TileState[],
+  evos: readonly EvolutionState[],
+  volcanoId: number,
+  blessings: readonly BlessingId[],
+): boolean {
+  const tile = tiles[volcanoId];
+  if (tile && tile.rainBoost > 0.25) return true;
+  for (const nbId of cells[volcanoId].neighbors) {
+    const nb = tiles[nbId];
+    if (isWaterLikeNeighbor(nb, blessings) || evos[nbId] === 'glacial_spring') {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isVillageOvercrowded(
+  cells: readonly TileCell[],
+  tiles: readonly TileState[],
+  evos: readonly EvolutionState[],
+  villageId: number,
+): boolean {
+  if (tiles[villageId].biome !== 'village') return false;
+  if (evos[villageId] === 'harbor') return false;
+
+  let adjacentVillages = 0;
+  let hasRelief = false;
+  for (const nbId of cells[villageId].neighbors) {
+    const nb = tiles[nbId];
+    if (nb.biome === 'village') adjacentVillages++;
+    if (nb.biome === 'meadow' || nb.biome === 'windmill' || evos[nbId] === 'harbor') {
+      hasRelief = true;
+    }
+  }
+  return adjacentVillages >= 3 && !hasRelief;
+}
+
+function computeResourceDelta(
+  cell: TileCell,
+  biome: BiomeType,
+  triggeredEvolutions: readonly EvolutionTrigger[],
+  perfectRingCount: number,
+  starfallHarvested: boolean,
+): ResourcePool {
+  let vitality = 0;
+  let prosperity = 0;
+  let aether = 0;
+
+  switch (biome) {
+    case 'forest':
+      vitality += 4;
+      break;
+    case 'meadow':
+      vitality += 3;
+      prosperity += 1;
+      break;
+    case 'sanctuary':
+      vitality += 3;
+      aether += 2;
+      break;
+    case 'ocean':
+      vitality += 1;
+      prosperity += 1;
+      break;
+    case 'village':
+      prosperity += 4;
+      break;
+    case 'windmill':
+      prosperity += 4;
+      break;
+    case 'observatory':
+      aether += 2;
+      break;
+    case 'volcano':
+      aether += 1;
+      break;
+    case 'mountain':
+      vitality += 1;
+      break;
+    case 'desert':
+      prosperity += 1;
+      break;
+  }
+
+  if (cell.isPentagon) {
+    aether += 2;
+  }
+
+  for (const evo of triggeredEvolutions) {
+    aether += 1;
+    switch (evo.to) {
+      case 'emerald_oasis':
+        vitality += 5;
+        break;
+      case 'ancient_canopy':
+        vitality += 4;
+        break;
+      case 'wildflower_valley':
+      case 'glacial_spring':
+      case 'coral_sanctuary':
+        vitality += 3;
+        break;
+      case 'harbor':
+      case 'prosperous_hamlet':
+        prosperity += 5;
+        break;
+      case 'golden_wheat':
+        prosperity += 3;
+        break;
+      case 'stargazer_spire':
+      case 'sky_temple':
+      case 'magma_spire':
+        aether += 1;
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (perfectRingCount > 0) {
+    aether += perfectRingCount * PERFECT_RING_BONUS_AETHER;
+  }
+
+  if (starfallHarvested) {
+    aether += STARFALL_BONUS_AETHER;
+  }
+
+  return { vitality, prosperity, aether };
+}
+
 /**
  * Pure preview calculation for placing `biome` (or erasing if `biome === null`) on `tileId`.
  * Does not mutate `tiles`.
@@ -526,6 +678,7 @@ export function previewPlacement(
   biome: BiomeType | null,
   allowOverwrite = false,
   blessings: readonly BlessingId[] = [],
+  worldContext?: PreviewWorldContext,
 ): PlacementPreview {
   const cell = cells[tileId];
   const target = tiles[tileId];
@@ -540,6 +693,10 @@ export function previewPlacement(
       leyMultiplier: 1,
       totalPoints: 0,
       reasons: [],
+      tensions: [],
+      perfectRingTileIds: [],
+      resourceDelta: EMPTY_RESOURCES,
+      starfallHarvested: false,
       triggeredEvolutions: [],
       synergyLinks: [],
     };
@@ -556,6 +713,10 @@ export function previewPlacement(
       leyMultiplier: 1,
       totalPoints: 0,
       reasons: target.biome !== null ? [{ label: 'Terraform Clear', points: 0 }] : [],
+      tensions: [],
+      perfectRingTileIds: [],
+      resourceDelta: EMPTY_RESOURCES,
+      starfallHarvested: false,
       triggeredEvolutions: [],
       synergyLinks: [],
     };
@@ -571,6 +732,10 @@ export function previewPlacement(
       leyMultiplier: 1,
       totalPoints: 0,
       reasons: [],
+      tensions: [],
+      perfectRingTileIds: [],
+      resourceDelta: EMPTY_RESOURCES,
+      starfallHarvested: false,
       triggeredEvolutions: [],
       synergyLinks: [],
     };
@@ -578,22 +743,28 @@ export function previewPlacement(
 
   const basePoints = BASE_POINTS[biome];
   const reasons: SynergyReason[] = [{ label: BIOME_LABELS[biome], points: basePoints }];
+  const tensions: SynergyReason[] = [];
   let synergyPoints = 0;
 
   const linkMap = new Map<number, SynergyLink>();
+  const linkRank: Record<SynergyLink['kind'], number> = {
+    synergy: 1,
+    evolution: 2,
+    ley: 3,
+    tension: 4,
+  };
   const addLink = (toTileId: number, points: number, kind: SynergyLink['kind'], label?: string) => {
     const existing = linkMap.get(toTileId);
     if (!existing) {
       linkMap.set(toTileId, { fromTileId: tileId, toTileId, points, kind, label });
     } else {
-      const rank = { synergy: 1, evolution: 2, ley: 3 };
-      const nextKind = rank[kind] > rank[existing.kind] ? kind : existing.kind;
+      const nextKind = linkRank[kind] > linkRank[existing.kind] ? kind : existing.kind;
       linkMap.set(toTileId, {
         fromTileId: tileId,
         toTileId,
         points: existing.points + points,
         kind: nextKind,
-        label: label ?? existing.label,
+        label: kind === 'tension' ? label ?? existing.label : label ?? existing.label,
       });
     }
   };
@@ -676,7 +847,7 @@ export function previewPlacement(
     }
   }
 
-  // Simulate placement on a shallow copy to detect triggered evolutions
+  // Simulate placement on a shallow copy to detect triggered evolutions & post-placement tensions
   const simTiles: TileState[] = tiles.map((t) => {
     if (t.id === tileId) return { ...t, biome };
     if (
@@ -731,22 +902,243 @@ export function previewPlacement(
     }
   }
 
+  // --- ORBITA 4.0 Spatial Tensions & Resolutions ---
+  // 1. Volcanic Scorch (-10) vs Cooled Steam Fertility (+18)
+  if (biome === 'volcano') {
+    const cooled = isVolcanoCooled(cells, simTiles, nextEvos, tileId, blessings);
+    let scorchCount = 0;
+    let steamCount = 0;
+    for (const nbId of cell.neighbors) {
+      const nb = simTiles[nbId];
+      if (nb.biome === 'village' || nb.biome === 'forest') {
+        if (cooled) {
+          steamCount++;
+          addLink(nbId, 18, 'synergy', 'Steam Fertility');
+        } else {
+          scorchCount++;
+          addLink(nbId, -10, 'tension', 'Volcanic Scorch');
+        }
+      }
+    }
+    if (steamCount > 0) {
+      const pts = steamCount * 18;
+      synergyPoints += pts;
+      reasons.push({ label: 'Steam Fertility', points: pts });
+    }
+    if (scorchCount > 0) {
+      const pen = scorchCount * -10;
+      synergyPoints += pen;
+      tensions.push({ label: 'Volcanic Scorch', points: pen });
+      reasons.push({ label: 'Volcanic Scorch', points: pen });
+    }
+  } else if (biome === 'village' || biome === 'forest') {
+    let scorchCount = 0;
+    let steamCount = 0;
+    for (const nbId of cell.neighbors) {
+      if (simTiles[nbId].biome === 'volcano') {
+        const cooled = isVolcanoCooled(cells, simTiles, nextEvos, nbId, blessings);
+        if (cooled) {
+          steamCount++;
+          addLink(nbId, 18, 'synergy', 'Steam Fertility');
+        } else {
+          scorchCount++;
+          addLink(nbId, -10, 'tension', 'Volcanic Scorch');
+        }
+      }
+    }
+    if (steamCount > 0) {
+      const pts = steamCount * 18;
+      synergyPoints += pts;
+      reasons.push({ label: 'Steam Fertility', points: pts });
+    }
+    if (scorchCount > 0) {
+      const pen = scorchCount * -10;
+      synergyPoints += pen;
+      tensions.push({ label: 'Volcanic Scorch', points: pen });
+      reasons.push({ label: 'Volcanic Scorch', points: pen });
+    }
+  }
+
+  // 2. Village Overcrowding (-8 when surrounded by 3+ Villages without Meadow/Windmill/Harbor)
+  if (biome === 'village') {
+    let overcrowded = false;
+    if (isVillageOvercrowded(cells, simTiles, nextEvos, tileId)) {
+      overcrowded = true;
+      for (const nbId of cell.neighbors) {
+        if (simTiles[nbId].biome === 'village') {
+          addLink(nbId, -8, 'tension', 'Village Overcrowding');
+        }
+      }
+    } else {
+      // Check if placing this village tips an adjacent village into overcrowding
+      for (const nbId of cell.neighbors) {
+        if (
+          simTiles[nbId].biome === 'village' &&
+          isVillageOvercrowded(cells, simTiles, nextEvos, nbId)
+        ) {
+          overcrowded = true;
+          addLink(nbId, -8, 'tension', 'Village Overcrowding');
+        }
+      }
+    }
+    if (overcrowded) {
+      synergyPoints -= 8;
+      tensions.push({ label: 'Village Overcrowding', points: -8 });
+      reasons.push({ label: 'Village Overcrowding', points: -8 });
+    }
+  }
+
+  // 3. Desert Arid Heat (-5) vs Lush Border (+12 if Emerald Oasis)
+  if (biome === 'desert') {
+    const isOasis = nextEvos[tileId] === 'emerald_oasis';
+    let dryCount = 0;
+    let lushCount = 0;
+    for (const nbId of cell.neighbors) {
+      if (simTiles[nbId].biome === 'forest') {
+        if (isOasis) {
+          lushCount++;
+          addLink(nbId, 12, 'synergy', 'Lush Border');
+        } else {
+          dryCount++;
+          addLink(nbId, -5, 'tension', 'Arid Heat');
+        }
+      }
+    }
+    if (lushCount > 0) {
+      const pts = lushCount * 12;
+      synergyPoints += pts;
+      reasons.push({ label: 'Lush Border', points: pts });
+    }
+    if (dryCount > 0) {
+      const pen = dryCount * -5;
+      synergyPoints += pen;
+      tensions.push({ label: 'Arid Heat', points: pen });
+      reasons.push({ label: 'Arid Heat', points: pen });
+    }
+  } else if (biome === 'forest') {
+    let dryCount = 0;
+    let lushCount = 0;
+    for (const nbId of cell.neighbors) {
+      if (simTiles[nbId].biome === 'desert') {
+        if (nextEvos[nbId] === 'emerald_oasis') {
+          lushCount++;
+          addLink(nbId, 12, 'synergy', 'Lush Border');
+        } else {
+          dryCount++;
+          addLink(nbId, -5, 'tension', 'Arid Heat');
+        }
+      }
+    }
+    if (lushCount > 0) {
+      const pts = lushCount * 12;
+      synergyPoints += pts;
+      reasons.push({ label: 'Lush Border', points: pts });
+    }
+    if (dryCount > 0) {
+      const pen = dryCount * -5;
+      synergyPoints += pen;
+      tensions.push({ label: 'Arid Heat', points: pen });
+      reasons.push({ label: 'Arid Heat', points: pen });
+    }
+  }
+
+  // 4. Desert Clear Skies (+10 next to Observatory)
+  if (biome === 'desert' || biome === 'observatory') {
+    const partnerBiome: BiomeType = biome === 'desert' ? 'observatory' : 'desert';
+    let clearSkiesCount = 0;
+    for (const nbId of cell.neighbors) {
+      if (simTiles[nbId].biome === partnerBiome) {
+        clearSkiesCount++;
+        addLink(nbId, 10, 'synergy', 'Clear Skies');
+      }
+    }
+    if (clearSkiesCount > 0) {
+      const pts = clearSkiesCount * 10;
+      synergyPoints += pts;
+      reasons.push({ label: 'Clear Skies', points: pts });
+    }
+  }
+
+  // --- Perfect Ring Fit Detection (Zero tensions + completes all 5/6 neighbors of any occupied tile) ---
+  const perfectRingTileIds: number[] = [];
+  if (tensions.length === 0 && target.biome === null) {
+    // Check if tileId itself now has all neighbors filled
+    if (cell.neighbors.every((nbId) => simTiles[nbId].biome !== null)) {
+      perfectRingTileIds.push(tileId);
+    }
+    // Check if any occupied neighbor just had its final open ring slot filled by tileId
+    for (const nbId of cell.neighbors) {
+      if (tiles[nbId].biome === null) continue;
+      if (cells[nbId].neighbors.every((n2) => simTiles[n2].biome !== null)) {
+        perfectRingTileIds.push(nbId);
+      }
+    }
+    if (perfectRingTileIds.length > 0) {
+      const ringBonus = perfectRingTileIds.length * PERFECT_RING_BONUS_SCORE;
+      synergyPoints += ringBonus;
+      reasons.push({
+        label:
+          perfectRingTileIds.length > 1
+            ? `Perfect Ring ×${perfectRingTileIds.length}!`
+            : 'Perfect Ring!',
+        points: ringBonus,
+      });
+    }
+  }
+
+  // --- Celestial World Event Bonuses ---
+  const activeEvent = worldContext?.activeWorldEvent ?? null;
+  if (
+    activeEvent?.type === 'monsoon_winds' &&
+    isMonsoonBoostedBiome(biome, nextEvos[tileId])
+  ) {
+    synergyPoints += 15;
+    reasons.push({ label: 'Monsoon Trade Winds', points: 15 });
+  }
+
   const leyMultiplier = cell.isPentagon ? (hasBlessing(blessings, 'ley_resonance') ? 3 : 2) : 1;
   if (cell.isPentagon) {
-    const leyBonus = (basePoints + synergyPoints) * (leyMultiplier - 1);
+    const leyBonus = Math.max(0, basePoints + synergyPoints) * (leyMultiplier - 1);
     reasons.push({
       label: leyMultiplier === 3 ? 'Ley Resonance (3×)' : 'Ley Node Resonance',
       points: leyBonus,
     });
-    // Ensure pentagon arcs glow violet
+    // Ensure pentagon arcs glow violet unless they are a tension warning
     for (const nbId of cell.neighbors) {
       if (tiles[nbId].biome !== null) {
-        addLink(nbId, 0, 'ley', 'Ley Node');
+        const existing = linkMap.get(nbId);
+        if (!existing || existing.kind !== 'tension') {
+          addLink(nbId, 0, 'ley', 'Ley Node');
+        }
       }
     }
   }
 
-  const totalPoints = (basePoints + synergyPoints) * leyMultiplier;
+  let totalPoints = Math.max(0, (basePoints + synergyPoints) * leyMultiplier);
+
+  // Solar Eclipse: 2× points for Observatory, Sanctuary, Village
+  if (activeEvent?.type === 'solar_eclipse' && isEclipseBoostedBiome(biome)) {
+    const eclipseBonus = totalPoints;
+    totalPoints *= 2;
+    reasons.push({ label: 'Solar Eclipse (2×)', points: eclipseBonus });
+  }
+
+  // Starfall Shard harvest check
+  const starfallHarvested = Boolean(
+    worldContext?.starfallShards?.some((s) => s.tileId === tileId),
+  );
+  if (starfallHarvested) {
+    totalPoints += STARFALL_BONUS_SCORE;
+    reasons.push({ label: 'Starfall Shard!', points: STARFALL_BONUS_SCORE });
+  }
+
+  const resourceDelta = computeResourceDelta(
+    cell,
+    biome,
+    triggeredEvolutions,
+    perfectRingTileIds.length,
+    starfallHarvested,
+  );
 
   return {
     tileId,
@@ -757,6 +1149,10 @@ export function previewPlacement(
     leyMultiplier,
     totalPoints,
     reasons,
+    tensions,
+    perfectRingTileIds,
+    resourceDelta,
+    starfallHarvested,
     triggeredEvolutions,
     synergyLinks: Array.from(linkMap.values()),
   };

@@ -285,9 +285,12 @@ describe('ORBITA 2.0 Simulation Systems', () => {
 
     // Play through the entire Voyage deck until planet completion
     let safety = 0;
-    while (!state.getSnapshot().isComplete && safety < 200) {
+    while (!state.getSnapshot().isComplete && safety < 250) {
       safety++;
       const snap = state.getSnapshot();
+      if (snap.pendingPackDraft && snap.pendingPackDraft.length > 0) {
+        state.chooseTilePack(snap.pendingPackDraft[0].id);
+      }
       if (snap.pendingBlessingDraft && snap.pendingBlessingDraft.length > 0) {
         state.chooseBlessing(snap.pendingBlessingDraft[0].id);
       }
@@ -305,7 +308,7 @@ describe('ORBITA 2.0 Simulation Systems', () => {
 
     const completed = state.getSnapshot();
     expect(completed.isComplete).toBe(true);
-    expect(completed.stats.tilesPlaced).toBeGreaterThan(40);
+    expect(completed.stats.tilesPlaced).toBeGreaterThan(25);
     expect(completed.stats.score).toBeGreaterThan(0);
     expect(completed.codex.planetsCompleted).toBe(1);
     expect(completed.codex.totalStars).toBeGreaterThanOrEqual(1);
@@ -330,6 +333,12 @@ describe('ORBITA 2.0 Simulation Systems', () => {
     expect(fresh.turn).toBe(0);
     expect(fresh.stats.score).toBe(0);
     expect(fresh.era.era).toBe(1);
+    expect(fresh.epoch).toBe(1);
+    expect(fresh.pendingPackDraft).toBeNull();
+    expect(fresh.resources).toEqual({ vitality: 0, prosperity: 0, aether: 3 });
+    expect(fresh.activeWorldEvent).toBeNull();
+    expect(fresh.starfallShards).toEqual([]);
+    expect(fresh.activeTrial).toBeNull();
     expect(fresh.flow.level).toBe(0);
     expect(fresh.flow.multiplier).toBe(1.0);
     expect(fresh.flow.streak).toBe(0);
@@ -339,7 +348,7 @@ describe('ORBITA 2.0 Simulation Systems', () => {
     expect(fresh.activePower.charge).toBe(0);
     expect(fresh.activePower.usesCount).toBe(0);
     expect(fresh.activePower.ready).toBe(false);
-    expect(fresh.deckRemaining).toBe(36);
+    expect(fresh.deckRemaining).toBe(18);
     expect(fresh.hand.length).toBe(3);
     expect(fresh.holdSlot).toBeNull();
     expect(fresh.canUndo).toBe(false);
@@ -361,7 +370,7 @@ describe('ORBITA 2.0 Simulation Systems', () => {
     expect(reloadedSnap.isComplete).toBe(false);
     expect(reloadedSnap.archetype).toBe('sunlit_oasis');
     expect(reloadedSnap.stats.tilesPlaced).toBe(fresh.stats.tilesPlaced);
-    expect(reloadedSnap.deckRemaining).toBe(36);
+    expect(reloadedSnap.deckRemaining).toBe(18);
 
     // Blank reset (starterTerrain: false) clears all 162 tiles
     state.newPlanet({

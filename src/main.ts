@@ -11,6 +11,8 @@ import type {
   GameMode,
   PlanetArchetype,
   PlanetSnapshot,
+  TilePackId,
+  TrialId,
   WeatherMode,
 } from './sim/types';
 import { exportPostcardPng, HudController } from './ui/hud';
@@ -82,15 +84,20 @@ function bootstrap(): void {
   let ringManualOverride: boolean | null = null;
   let previewTileId: number | null = null;
   let inspectedTileId: number | null = null;
-  let raincallerTargeting = false;
+  let targetingPower: 'raincaller' | 'awaken' | null = null;
   let lastPostcardShownTurn = -1;
   let draftTimerId: number | null = null;
+  let packDraftTimerId: number | null = null;
   let postcardTimerId: number | null = null;
 
   const clearPendingModalTimers = (): void => {
     if (draftTimerId !== null) {
       window.clearTimeout(draftTimerId);
       draftTimerId = null;
+    }
+    if (packDraftTimerId !== null) {
+      window.clearTimeout(packDraftTimerId);
+      packDraftTimerId = null;
     }
     if (postcardTimerId !== null) {
       window.clearTimeout(postcardTimerId);
@@ -121,10 +128,10 @@ function bootstrap(): void {
     }
   };
 
-  const setRaincallerMode = (active: boolean): void => {
-    raincallerTargeting = active;
-    hud.setRaincallerTargeting(active);
-    if (active) {
+  const setTargetingMode = (power: 'raincaller' | 'awaken' | null): void => {
+    targetingPower = power;
+    hud.setTargetingPower(power);
+    if (power !== null) {
       clearPreview();
       clearInspector();
     }
@@ -158,7 +165,11 @@ function bootstrap(): void {
     hud.showPreview(preview, pos);
 
     const cell = state.cells[tileId];
-    soundscape.playPreview(cell?.isPentagon ?? false);
+    if (preview.tensions && preview.tensions.length > 0) {
+      soundscape.playTensionTick();
+    } else {
+      soundscape.playPreview(cell?.isPentagon ?? false);
+    }
     hud.advanceTutorial(1);
   };
 
@@ -180,11 +191,20 @@ function bootstrap(): void {
         return;
       }
 
-      if (raincallerTargeting) {
+      if (targetingPower === 'raincaller') {
         const res = state.triggerRaincaller(tileId);
-        setRaincallerMode(false);
+        setTargetingMode(null);
         if (!res) {
-          hud.showToast('Raincaller is recharging');
+          hud.showToast('Need 3⚡ Aether for Raincaller');
+        }
+        return;
+      }
+
+      if (targetingPower === 'awaken') {
+        const res = state.useAwakenSurge(tileId);
+        setTargetingMode(null);
+        if (!res) {
+          hud.showToast('Tap any placed tile (requires 5⚡ Aether)');
         }
         return;
       }
@@ -244,13 +264,13 @@ function bootstrap(): void {
       onUndo: () => {
         clearPreview();
         clearInspector();
-        setRaincallerMode(false);
+        setTargetingMode(null);
         state.undo();
       },
       onToggleMode: (mode: GameMode) => {
         clearPreview();
         clearInspector();
-        setRaincallerMode(false);
+        setTargetingMode(null);
         state.setMode(mode);
         hud.showToast(mode === 'sandbox' ? 'Zen Sandbox Mode' : 'Voyage Mode');
       },
@@ -307,7 +327,7 @@ function bootstrap(): void {
         clearPendingModalTimers();
         clearPreview();
         clearInspector();
-        setRaincallerMode(false);
+        setTargetingMode(null);
         hud.closeAllModals();
         ringManualOverride = null;
         lastPostcardShownTurn = -1;
@@ -321,7 +341,7 @@ function bootstrap(): void {
         clearPendingModalTimers();
         clearPreview();
         clearInspector();
-        setRaincallerMode(false);
+        setTargetingMode(null);
         hud.closeAllModals();
         ringManualOverride = null;
         scene.setAutoRotate(false);
@@ -332,24 +352,64 @@ function bootstrap(): void {
           starterTerrain: true,
         });
       },
+      onStartTrial: (trialId: TrialId) => {
+        clearPendingModalTimers();
+        clearPreview();
+        clearInspector();
+        setTargetingMode(null);
+        hud.closeAllModals();
+        ringManualOverride = null;
+        scene.setAutoRotate(false);
+        lastPostcardShownTurn = -1;
+        state.startTrial(trialId);
+      },
       onContinueVoyage: () => {
         scene.setAutoRotate(false);
         const snap = state.getSnapshot();
         if (snap.pendingBlessingDraft && snap.pendingBlessingDraft.length > 0) {
           hud.openBlessingDraft(snap.era, snap.pendingBlessingDraft);
+        } else if (snap.pendingPackDraft && snap.pendingPackDraft.length > 0) {
+          hud.openPackDraft(snap.epoch, snap.pendingPackDraft);
         }
       },
       onChooseBlessing: (id: BlessingId) => {
         state.chooseBlessing(id);
       },
-      onToggleRaincaller: () => {
-        const snap = state.getSnapshot();
-        if (raincallerTargeting) {
-          setRaincallerMode(false);
-        } else if (snap.activePower.ready) {
-          setRaincallerMode(true);
+      onChooseTilePack: (packId: TilePackId) => {
+        state.chooseTilePack(packId);
+      },
+      onUseFluxReroll: () => {
+        clearPreview();
+        const ok = state.useFluxReroll();
+        if (!ok) {
+          hud.showToast('Need 2⚡ Aether & tiles in deck');
         }
       },
+      onToggleRaincaller: () => {
+        if (targetingPower === 'raincaller') {
+          setTargetingMode(null);
+        } else {
+          const snap = state.getSnapshot();
+          if (snap.resources.aether >= 3 || snap.activePower.ready) {
+            setTargetingMode('raincaller');
+          } else {
+            hud.showToast('Need 3⚡ Aether for Raincaller');
+          }
+        }
+      },
+      onToggleAwaken: () => {
+        if (targetingPower === 'awaken') {
+          setTargetingMode(null);
+        } else {
+          const snap = state.getSnapshot();
+          if (snap.resources.aether >= 5) {
+            setTargetingMode('awaken');
+          } else {
+            hud.showToast('Need 5⚡ Aether for Awaken Surge');
+          }
+        }
+      },
+      onGetCaptainsLog: () => state.getCaptainsLog(),
       onCloseInspector: () => {
         clearInspector();
       },
@@ -383,6 +443,22 @@ function bootstrap(): void {
       scene.setRingEnabled(shouldEnable);
     }
     hud.setRingEnabled(shouldEnable);
+  };
+
+  const schedulePendingPackDraft = (): void => {
+    if (packDraftTimerId !== null) window.clearTimeout(packDraftTimerId);
+    packDraftTimerId = window.setTimeout(() => {
+      packDraftTimerId = null;
+      const latest = state.getSnapshot();
+      if (
+        latest.pendingPackDraft &&
+        latest.pendingPackDraft.length > 0 &&
+        !(latest.pendingBlessingDraft && latest.pendingBlessingDraft.length > 0) &&
+        !hud.isTitleOpen()
+      ) {
+        hud.openPackDraft(latest.epoch, latest.pendingPackDraft);
+      }
+    }, 360);
   };
 
   const handleSnapshot = (snapshot: PlanetSnapshot): void => {
@@ -433,6 +509,10 @@ function bootstrap(): void {
           hud.showToast(`✨ Evolved: ${ev.evolutions[0].label}`);
         }
 
+        if (snapshot.pendingPackDraft && snapshot.pendingPackDraft.length > 0 && !hud.isTitleOpen()) {
+          schedulePendingPackDraft();
+        }
+
         hud.advanceTutorial(2);
         break;
       }
@@ -475,6 +555,80 @@ function bootstrap(): void {
       case 'blessing_chosen': {
         soundscape.playBlessingDraft();
         hud.showToast(`${ev.blessing.icon} ${ev.blessing.name} active!`);
+        if (snapshot.pendingPackDraft && snapshot.pendingPackDraft.length > 0 && !hud.isTitleOpen()) {
+          schedulePendingPackDraft();
+        }
+        break;
+      }
+      case 'epoch_up': {
+        soundscape.playPackDraft();
+        scene.triggerCameraPunch(0.5);
+        hud.showToast(`✦ Epoch ${ev.epoch} Reached! Draft a Tile Pack`);
+        if (ev.choices.length > 0 && !hud.isTitleOpen()) {
+          schedulePendingPackDraft();
+        }
+        break;
+      }
+      case 'pack_chosen': {
+        soundscape.playPackDraft();
+        hud.showToast(`${ev.pack.icon} ${ev.pack.name} shuffled (+${ev.pack.biomes.length} tiles)`);
+        break;
+      }
+      case 'trade_route_formed': {
+        soundscape.playNetworkFormed('trade');
+        scene.triggerCameraPunch(0.55);
+        const pos = scene.projectTileToScreen(ev.route.toTileId);
+        hud.spawnFloatingPopup(`⛵ TRADE ROUTE! +${ev.bonusScore}`, pos, 'network', -26);
+        hud.showToast(`⛵ Sea Trade Route! +${ev.bonusScore} pts & +${ev.bonusTiles} Tiles`);
+        break;
+      }
+      case 'ley_line_formed': {
+        soundscape.playNetworkFormed('ley');
+        scene.triggerCameraPunch(0.65);
+        const pos = scene.projectTileToScreen(ev.leyLine.toTileId);
+        hud.spawnFloatingPopup(`✨ LEY LINE! +${ev.bonusScore}`, pos, 'network', -32);
+        hud.showToast(`✨ Ley Line Ignited! +10% Score & +${ev.bonusAether}⚡`);
+        break;
+      }
+      case 'perfect_ring': {
+        soundscape.playPerfectRing();
+        scene.triggerCameraPunch(0.55);
+        for (const cid of ev.centerTileIds) {
+          scene.triggerPerfectRingEffect(cid);
+          const pos = scene.projectTileToScreen(cid);
+          hud.spawnFloatingPopup(`✦ PERFECT RING! +${ev.bonusScore}`, pos, 'perfect', -28);
+        }
+        hud.showToast(`✦ Perfect Ring! +${ev.bonusScore} pts, +${ev.bonusTiles} Tile, +${ev.bonusAether}⚡`);
+        break;
+      }
+      case 'world_event_started': {
+        soundscape.playBlessingDraft();
+        hud.showToast(`${ev.event.icon} ${ev.event.name}: ${ev.event.description}`);
+        break;
+      }
+      case 'starfall_harvested': {
+        soundscape.playStarfallHarvest();
+        scene.triggerCameraPunch(0.7);
+        scene.triggerAwakenEffect(ev.tileId);
+        const pos = scene.projectTileToScreen(ev.tileId);
+        hud.spawnFloatingPopup(`☄️ STARFALL! +${ev.bonusScore}`, pos, 'starfall', -34);
+        hud.showToast(`☄️ Starfall Harvested! +${ev.bonusScore} pts, +${ev.bonusTiles} Tiles, +${ev.bonusAether}⚡`);
+        break;
+      }
+      case 'power_used': {
+        if (ev.powerId === 'flux') {
+          soundscape.playFluxReroll();
+          hud.showToast('🔄 Flux Reroll — Fresh Hand!');
+        } else if (ev.powerId === 'awaken') {
+          soundscape.playAwakenSurge();
+          scene.triggerCameraPunch(0.7);
+          if (ev.tileId !== undefined) {
+            scene.triggerAwakenEffect(ev.tileId);
+            const pos = scene.projectTileToScreen(ev.tileId);
+            hud.spawnFloatingPopup(`☀️ AWAKEN! +${ev.bonusScore ?? 0}`, pos, 'awaken', -24);
+          }
+          hud.showToast(`☀️ Awaken Surge! +${ev.bonusScore ?? 0} pts`);
+        }
         break;
       }
       case 'raincaller_used': {
@@ -487,6 +641,23 @@ function bootstrap(): void {
           hud.spawnFloatingPopup(`+${ev.harmonyBonus}% HARMONY`, pos, 'wish', -42);
         }
         hud.showToast(`⛈️ Raincaller blessed ${ev.affectedTileIds.length} tiles!`);
+        break;
+      }
+      case 'trial_won': {
+        soundscape.playTrialVictory();
+        scene.triggerCameraPunch(0.9);
+        hud.showToast(`🏅 Trial ${ev.trial.numeral} Complete! Gold Medal Earned!`);
+        if (lastPostcardShownTurn !== snapshot.turn) {
+          lastPostcardShownTurn = snapshot.turn;
+          if (postcardTimerId !== null) window.clearTimeout(postcardTimerId);
+          postcardTimerId = window.setTimeout(() => {
+            postcardTimerId = null;
+            const latest = state.getSnapshot();
+            if (!hud.isTitleOpen()) {
+              hud.openTrialVictory(ev.trial, latest);
+            }
+          }, 650);
+        }
         break;
       }
       case 'theme_changed':
@@ -505,7 +676,7 @@ function bootstrap(): void {
           postcardTimerId = window.setTimeout(() => {
             postcardTimerId = null;
             const latest = state.getSnapshot();
-            if (latest.isComplete && !hud.isTitleOpen()) {
+            if (latest.isComplete && !hud.isTitleOpen() && !latest.trialProgress?.completed) {
               hud.openPostcard(latest);
             }
           }, 650);
@@ -515,12 +686,16 @@ function bootstrap(): void {
         clearPendingModalTimers();
         clearPreview();
         clearInspector();
-        setRaincallerMode(false);
+        setTargetingMode(null);
         hud.closeAllModals();
         ringManualOverride = null;
         lastPostcardShownTurn = -1;
         syncRingForSnapshot(snapshot);
-        hud.showToast(`New world: ${snapshot.planetName}`);
+        hud.showToast(
+          snapshot.activeTrial
+            ? `${snapshot.activeTrial.icon} Trial ${snapshot.activeTrial.numeral}: ${snapshot.activeTrial.name}`
+            : `New world: ${snapshot.planetName}`
+        );
         break;
     }
   };

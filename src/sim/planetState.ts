@@ -12,19 +12,52 @@ import {
   recalculateClimate,
 } from './climate';
 import {
+  createActiveWorldEvent,
+  isMonsoonBoostedBiome,
+  pickNextWorldEvent,
+  spawnStarfallShards,
+  STARFALL_BONUS_AETHER,
+  STARFALL_BONUS_SCORE,
+  STARFALL_BONUS_TILES,
+  WORLD_EVENT_DURATION,
+  WORLD_EVENT_INTERVAL,
+} from './events';
+import {
+  computeGreatLandmarks,
+  computeLeyLines,
+  computeTradeRoutes,
+} from './networks';
+import {
+  buildStarterVoyageDeck,
+  getEpochThreshold,
+  getTilePack,
+  rollPackChoices,
+} from './packs';
+import {
   BIOME_LABELS,
   EVOLUTION_LABELS,
   getEvolutionHint,
   getTileSynergyLinks,
+  PERFECT_RING_BONUS_AETHER,
+  PERFECT_RING_BONUS_SCORE,
+  PERFECT_RING_BONUS_TILES,
   previewPlacement,
   recalculateEvolutions,
 } from './synergy';
 import {
+  buildTrialDeck,
+  evaluateTrialProgress,
+  getTrialDefinition,
+} from './trials';
+import {
   ALL_BIOMES,
   ALL_EVOLUTIONS,
   type ActivePowerState,
+  type ActiveWorldEvent,
+  type AetherPowerId,
   type BiomeType,
   type BlessingId,
+  type CaptainsLog,
   type CodexProgress,
   type CosmeticThemeId,
   type DiscoveredEvolution,
@@ -33,18 +66,29 @@ import {
   type EvolutionState,
   type FlowState,
   type GameMode,
+  type GreatLandmark,
+  type LeyLine,
   type PlacementPreview,
   type PlanetArchetype,
   type PlanetBlessing,
   type PlanetEvent,
   type PlanetSnapshot,
   type PlanetStats,
+  type ResourcePool,
   type SavedPlanet,
   type SavedTileEntry,
+  type StarfallShard,
   type ThemeUnlockInfo,
   type TileCell,
   type TileInspection,
+  type TilePack,
+  type TilePackId,
   type TileState,
+  type TradeRoute,
+  type TrialDefinition,
+  type TrialId,
+  type TrialProgress,
+  type WorldEventType,
   type WorldWish,
 } from './types';
 import { evaluateWishes, generateWish, getWishRewardTiles } from './wishes';
@@ -55,10 +99,18 @@ export interface StorageLike {
   removeItem(key: string): void;
 }
 
+export const AETHER_POWER_COSTS: Readonly<Record<AetherPowerId, number>> = {
+  flux: 2,
+  raincaller: 3,
+  awaken: 5,
+};
+
 const ACTIVE_STORAGE_KEY = 'orbita_active_planet_v1';
 const GALLERY_STORAGE_KEY = 'orbita_gallery_v1';
 const META_STORAGE_KEY = 'orbita_meta_v2';
-const INITIAL_VOYAGE_TILES = 36;
+const CAPTAINS_LOG_STORAGE_KEY = 'orbita_captains_log_v4';
+const INITIAL_VOYAGE_TILES = 18;
+const STARTING_AETHER = 3;
 const HAND_SIZE = 3;
 const MAX_ACTIVE_WISHES = 2;
 const MAX_UNDO_DEPTH = 30;
@@ -232,6 +284,17 @@ interface UndoEntry {
   comboStreak: number;
   flowPoints: number;
   era: number;
+  epoch: number;
+  epochGoal: number;
+  epochPrevGoal: number;
+  pendingPackDraft: TilePack[] | null;
+  resources: ResourcePool;
+  rewardedTradeRouteIds: string[];
+  rewardedLeyLineIds: string[];
+  rewardedLandmarkIds: string[];
+  activeWorldEvent: ActiveWorldEvent | null;
+  lastWorldEventType: WorldEventType | null;
+  starfallShards: StarfallShard[];
   ownedBlessings: BlessingId[];
   pendingBlessingDraft: PlanetBlessing[] | null;
   raincallerCharge: number;
@@ -255,6 +318,18 @@ interface PersistedActiveState {
   comboStreak: number;
   flowPoints?: number;
   era?: number;
+  epoch?: number;
+  epochGoal?: number;
+  epochPrevGoal?: number;
+  pendingPackDraft?: TilePackId[] | null;
+  resources?: ResourcePool;
+  rewardedTradeRouteIds?: string[];
+  rewardedLeyLineIds?: string[];
+  rewardedLandmarkIds?: string[];
+  activeWorldEvent?: ActiveWorldEvent | null;
+  lastWorldEventType?: WorldEventType | null;
+  starfallShards?: StarfallShard[];
+  activeTrialId?: TrialId | null;
   ownedBlessings?: BlessingId[];
   pendingBlessingDraft?: BlessingId[] | null;
   raincallerCharge?: number;
@@ -269,11 +344,24 @@ interface PersistedActiveState {
   tiles: SavedTileEntry[];
 }
 
+function createEmptyCaptainsLog(): CaptainsLog {
+  return {
+    bestScoresByArchetype: {},
+    highestScore: 0,
+    longestTradeRoute: 0,
+    highestFlow: 1,
+    perfectRingsCompleted: 0,
+    completedTrials: [],
+    totalVoyages: 0,
+  };
+}
+
 export interface PlanetStateOptions {
   seed?: number;
   mode?: GameMode;
   archetype?: PlanetArchetype;
   starterTerrain?: boolean;
+  trialId?: TrialId;
   cells?: readonly TileCell[];
   storage?: StorageLike | null;
   autoLoad?: boolean;
@@ -309,6 +397,23 @@ export class PlanetState {
   private isComplete = false;
   private completionRecorded = false;
 
+  // ORBITA 4.0 core gameplay state
+  private epoch = 1;
+  private epochGoal = getEpochThreshold(1);
+  private epochPrevGoal = 0;
+  private pendingPackDraft: TilePack[] | null = null;
+  private resources: ResourcePool = { vitality: 0, prosperity: 0, aether: STARTING_AETHER };
+  private tradeRoutes: TradeRoute[] = [];
+  private leyLines: LeyLine[] = [];
+  private greatLandmarks: GreatLandmark[] = [];
+  private rewardedTradeRouteIds = new Set<string>();
+  private rewardedLeyLineIds = new Set<string>();
+  private rewardedLandmarkIds = new Set<string>();
+  private activeWorldEvent: ActiveWorldEvent | null = null;
+  private lastWorldEventType: WorldEventType | null = null;
+  private starfallShards: StarfallShard[] = [];
+  private activeTrial: TrialDefinition | null = null;
+
   private tiles: TileState[] = [];
   private hand: BiomeType[] = [];
   private selectedHandIndex = 0;
@@ -320,11 +425,12 @@ export class PlanetState {
   private undoStack: UndoEntry[] = [];
   private lastEvent: PlanetEvent | null = null;
 
-  // Persistent meta progression (Codex, Mastery Stars, Cosmetic Themes)
+  // Persistent meta progression (Codex, Mastery Stars, Cosmetic Themes, Captain's Log)
   private discoveredEvolutions = new Set<DiscoveredEvolution>();
   private totalStars = 0;
   private planetsCompleted = 0;
   private selectedTheme: CosmeticThemeId = 'classic';
+  private captainsLog: CaptainsLog = createEmptyCaptainsLog();
 
   constructor(options: PlanetStateOptions = {}) {
     this.cells = options.cells ?? PLANET_GRID;
@@ -336,8 +442,21 @@ export class PlanetState {
           : null;
 
     this.loadMetaProgress();
+    this.loadCaptainsLog();
 
     if (options.autoLoad && this.loadActivePlanet()) {
+      return;
+    }
+
+    if (options.trialId) {
+      const trial = getTrialDefinition(options.trialId);
+      this.initFreshPlanet({
+        seed: options.seed ?? trial.seed,
+        mode: 'voyage',
+        archetype: trial.archetype,
+        starterTerrain: true,
+        trial,
+      });
       return;
     }
 
@@ -351,6 +470,7 @@ export class PlanetState {
       mode: options.mode ?? 'voyage',
       archetype: options.archetype ?? 'archipelago',
       starterTerrain: useStarter,
+      trial: null,
     });
   }
 
@@ -359,6 +479,7 @@ export class PlanetState {
     mode: GameMode;
     archetype: PlanetArchetype;
     starterTerrain: boolean;
+    trial?: TrialDefinition | null;
   }): void {
     let resolvedSeed = config.seed;
     let dateKey: string | null = null;
@@ -378,9 +499,11 @@ export class PlanetState {
     this.seed = resolvedSeed >>> 0;
     this.archetype = config.archetype;
     this.dailyDateKey = dateKey;
+    this.activeTrial = config.trial ?? null;
     this.planetId = `planet_${this.seed}_${Date.now()}`;
-    this.planetName =
-      config.archetype === 'daily' && dateKey
+    this.planetName = this.activeTrial
+      ? `Trial ${this.activeTrial.numeral}: ${this.activeTrial.name}`
+      : config.archetype === 'daily' && dateKey
         ? `Daily ${dateKey}`
         : generatePlanetName(this.seed);
     this.createdAt = Date.now();
@@ -392,6 +515,20 @@ export class PlanetState {
     this.comboStreak = 0;
     this.flowPoints = 0;
     this.era = 1;
+    this.epoch = 1;
+    this.epochPrevGoal = 0;
+    this.epochGoal = getEpochThreshold(1);
+    this.pendingPackDraft = null;
+    this.resources = { vitality: 0, prosperity: 0, aether: STARTING_AETHER };
+    this.tradeRoutes = [];
+    this.leyLines = [];
+    this.greatLandmarks = [];
+    this.rewardedTradeRouteIds.clear();
+    this.rewardedLeyLineIds.clear();
+    this.rewardedLandmarkIds.clear();
+    this.activeWorldEvent = null;
+    this.lastWorldEventType = null;
+    this.starfallShards = [];
     this.ownedBlessings = [];
     this.pendingBlessingDraft = null;
     this.raincallerCharge = 0;
@@ -429,15 +566,25 @@ export class PlanetState {
       recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
     }
 
-    // Build initial Voyage deck of 36 tiles (3 drawn into hand + 33 in deck)
-    this.deck = [];
-    for (let i = 0; i < INITIAL_VOYAGE_TILES; i++) {
-      this.deck.push(drawWeightedBiome(this.rng));
+    // Build initial Voyage deck (18 starter tiles, or custom Trial deck)
+    this.deck = this.activeTrial
+      ? buildTrialDeck(this.activeTrial, this.rng)
+      : buildStarterVoyageDeck(this.rng, this.archetype);
+    if (!this.activeTrial && this.deck.length < INITIAL_VOYAGE_TILES) {
+      while (this.deck.length < INITIAL_VOYAGE_TILES) {
+        this.deck.push(drawWeightedBiome(this.rng));
+      }
     }
     this.hand = [];
     this.refillHand();
 
     recalculateClimate(this.cells, this.tiles);
+
+    // Precompute initial macro networks and mark starter landmarks as already seen
+    this.recomputeNetworks(false);
+    for (const r of this.tradeRoutes) this.rewardedTradeRouteIds.add(r.id);
+    for (const l of this.leyLines) this.rewardedLeyLineIds.add(l.id);
+    for (const m of this.greatLandmarks) this.rewardedLandmarkIds.add(m.id);
 
     this.wishes = [];
     const firstWish = generateWish(this.cells, this.tiles, this.wishes, this.rng, ++this.wishCounter);
@@ -470,6 +617,17 @@ export class PlanetState {
       comboStreak: this.comboStreak,
       flowPoints: this.flowPoints,
       era: this.era,
+      epoch: this.epoch,
+      epochGoal: this.epochGoal,
+      epochPrevGoal: this.epochPrevGoal,
+      pendingPackDraft: this.pendingPackDraft ? [...this.pendingPackDraft] : null,
+      resources: { ...this.resources },
+      rewardedTradeRouteIds: Array.from(this.rewardedTradeRouteIds),
+      rewardedLeyLineIds: Array.from(this.rewardedLeyLineIds),
+      rewardedLandmarkIds: Array.from(this.rewardedLandmarkIds),
+      activeWorldEvent: this.activeWorldEvent ? { ...this.activeWorldEvent } : null,
+      lastWorldEventType: this.lastWorldEventType,
+      starfallShards: this.starfallShards.map((s) => ({ ...s })),
       ownedBlessings: [...this.ownedBlessings],
       pendingBlessingDraft: this.pendingBlessingDraft ? [...this.pendingBlessingDraft] : null,
       raincallerCharge: this.raincallerCharge,
@@ -562,6 +720,10 @@ export class PlanetState {
       biome,
       allowOverwrite,
       this.ownedBlessings,
+      {
+        activeWorldEvent: this.activeWorldEvent,
+        starfallShards: this.starfallShards,
+      },
     );
   }
 
@@ -588,6 +750,95 @@ export class PlanetState {
     };
   }
 
+  private addBonusDeckTiles(count: number): void {
+    if (count <= 0 || this.activeTrial !== null) return;
+    for (let i = 0; i < count; i++) {
+      this.deck.push(drawWeightedBiome(this.rng));
+    }
+    this.refillHand();
+  }
+
+  private recomputeNetworks(awardRewards: boolean): PlanetEvent | null {
+    this.tradeRoutes = computeTradeRoutes(this.cells, this.tiles);
+    this.leyLines = computeLeyLines(this.cells, this.tiles);
+    this.greatLandmarks = computeGreatLandmarks(this.cells, this.tiles);
+
+    if (!awardRewards) return null;
+
+    let networkEvent: PlanetEvent | null = null;
+
+    for (const route of this.tradeRoutes) {
+      if (!this.rewardedTradeRouteIds.has(route.id)) {
+        this.rewardedTradeRouteIds.add(route.id);
+        const bonusScore = 40 + route.length * 10;
+        const bonusTiles = this.activeTrial ? 0 : 2;
+        this.score += bonusScore;
+        this.resources = {
+          ...this.resources,
+          prosperity: this.resources.prosperity + 6,
+        };
+        this.addBonusDeckTiles(bonusTiles);
+        if (route.length > this.captainsLog.longestTradeRoute) {
+          this.captainsLog = { ...this.captainsLog, longestTradeRoute: route.length };
+          this.saveCaptainsLog();
+        }
+        networkEvent = {
+          type: 'trade_route_formed',
+          route,
+          bonusScore,
+          bonusTiles,
+        };
+      }
+    }
+
+    for (const ley of this.leyLines) {
+      if (!this.rewardedLeyLineIds.has(ley.id)) {
+        this.rewardedLeyLineIds.add(ley.id);
+        const bonusScore = 60;
+        const bonusAether = 4;
+        this.score += bonusScore;
+        this.resources = {
+          ...this.resources,
+          aether: this.resources.aether + bonusAether,
+        };
+        networkEvent = {
+          type: 'ley_line_formed',
+          leyLine: ley,
+          bonusScore,
+          bonusAether,
+        };
+      }
+    }
+
+    for (const landmark of this.greatLandmarks) {
+      if (!this.rewardedLandmarkIds.has(landmark.id)) {
+        this.rewardedLandmarkIds.add(landmark.id);
+        this.score += 50;
+        this.addBonusDeckTiles(2);
+      }
+    }
+
+    return networkEvent;
+  }
+
+  private checkEpochAdvance(): PlanetEvent | null {
+    if (this.mode !== 'voyage' || this.activeTrial !== null) return null;
+    if (this.pendingPackDraft !== null) return null;
+    if (this.score < this.epochGoal) return null;
+
+    this.epochPrevGoal = this.epochGoal;
+    this.epoch++;
+    this.epochGoal = getEpochThreshold(this.epoch);
+    const choices = rollPackChoices(this.rng, this.archetype, this.epoch - 1);
+    this.pendingPackDraft = choices;
+    return {
+      type: 'epoch_up',
+      epoch: this.epoch,
+      nextGoal: this.epochGoal,
+      choices,
+    };
+  }
+
   placeTile(tileId: number, biomeOverride?: BiomeType | null): PlacementPreview | null {
     if (this.mode === 'voyage' && this.isComplete && biomeOverride === undefined) {
       return null;
@@ -601,6 +852,10 @@ export class PlanetState {
       biome,
       allowOverwrite,
       this.ownedBlessings,
+      {
+        activeWorldEvent: this.activeWorldEvent,
+        starfallShards: this.starfallShards,
+      },
     );
     if (!preview.valid) return null;
 
@@ -615,6 +870,7 @@ export class PlanetState {
       tile.placedTurn = -1;
       recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
       recalculateClimate(this.cells, this.tiles);
+      this.recomputeNetworks(false);
       this.lastEvent = { type: 'tile_erased', tileId };
       this.saveActivePlanet();
       this.emit();
@@ -641,13 +897,19 @@ export class PlanetState {
 
     // Ley Resonance blessing: Pentagon tiles grant +2 bonus deck tiles
     if (this.cells[tileId].isPentagon && hasBlessing(this.ownedBlessings, 'ley_resonance')) {
-      for (let i = 0; i < 2; i++) {
-        this.deck.push(drawWeightedBiome(this.rng));
-      }
-      this.refillHand();
+      this.addBonusDeckTiles(2);
     }
 
     const evolutions = recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
+
+    // Monsoon Trade Winds: boosted coastal/wind tiles get instant moisture
+    if (
+      this.activeWorldEvent?.type === 'monsoon_winds' &&
+      isMonsoonBoostedBiome(biome, tile.evolution)
+    ) {
+      applyRainBoost(this.tiles, tileId, 0.7);
+    }
+
     recalculateClimate(this.cells, this.tiles);
 
     // Record newly triggered evolutions in the persistent Evolution Codex
@@ -664,7 +926,8 @@ export class PlanetState {
 
     // Update Flow Combo multiplier
     const isSynergistic =
-      preview.totalPoints >= 25 || evolutions.length > 0 || preview.synergyPoints >= 10;
+      preview.tensions.length === 0 &&
+      (preview.totalPoints >= 25 || evolutions.length > 0 || preview.synergyPoints >= 10);
     if (isSynergistic) {
       this.comboStreak++;
       const step = hasBlessing(this.ownedBlessings, 'flow_mastery') ? 2 : 1;
@@ -679,18 +942,23 @@ export class PlanetState {
     }
 
     const flow = computeFlowState(this.flowPoints, this.comboStreak);
-    const awardedPoints = Math.round(preview.totalPoints * flow.multiplier);
+    // Permanent +10% Score Multiplier per active Ley Line
+    const leyLineScoreMultiplier = 1 + this.leyLines.length * 0.1;
+    const awardedPoints = Math.round(preview.totalPoints * flow.multiplier * leyLineScoreMultiplier);
     this.score += awardedPoints;
+
+    // Accumulate Living Resources (Vitality, Prosperity, Aether)
+    this.resources = {
+      vitality: this.resources.vitality + preview.resourceDelta.vitality,
+      prosperity: this.resources.prosperity + preview.resourceDelta.prosperity,
+      aether: this.resources.aether + preview.resourceDelta.aether,
+    };
 
     // Charge Raincaller active power
     const maxCharge = this.getRaincallerMaxCharge();
     if (this.raincallerCharge < maxCharge) {
       this.raincallerCharge = Math.min(maxCharge, this.raincallerCharge + 1);
     }
-
-    // Evaluate World Wishes
-    const { activeWishes, newlyCompleted } = evaluateWishes(this.cells, this.tiles, this.wishes);
-    this.wishes = activeWishes;
 
     let latestEvent: PlanetEvent = {
       type: 'tile_placed',
@@ -703,14 +971,58 @@ export class PlanetState {
       isPentagon: this.cells[tileId].isPentagon,
     };
 
+    // Handle Perfect Ring Fit bonus tiles & log
+    if (preview.perfectRingTileIds.length > 0) {
+      const ringCount = preview.perfectRingTileIds.length;
+      const bonusTiles = ringCount * PERFECT_RING_BONUS_TILES;
+      const bonusAether = ringCount * PERFECT_RING_BONUS_AETHER;
+      const bonusScore = ringCount * PERFECT_RING_BONUS_SCORE;
+      this.addBonusDeckTiles(bonusTiles);
+      this.captainsLog = {
+        ...this.captainsLog,
+        perfectRingsCompleted: this.captainsLog.perfectRingsCompleted + ringCount,
+      };
+      this.saveCaptainsLog();
+      latestEvent = {
+        type: 'perfect_ring',
+        centerTileIds: preview.perfectRingTileIds,
+        bonusScore,
+        bonusTiles,
+        bonusAether,
+      };
+    }
+
+    // Handle Starfall Shard harvesting
+    if (preview.starfallHarvested) {
+      this.starfallShards = this.starfallShards.filter((s) => s.tileId !== tileId);
+      const bonusTiles = this.activeTrial ? 0 : STARFALL_BONUS_TILES;
+      this.addBonusDeckTiles(bonusTiles);
+      latestEvent = {
+        type: 'starfall_harvested',
+        tileId,
+        bonusScore: STARFALL_BONUS_SCORE,
+        bonusTiles,
+        bonusAether: STARFALL_BONUS_AETHER,
+      };
+    }
+
+    // Recompute Macro Networks (Trade Routes, Ley Lines, Great Landmarks)
+    const networkEvent = this.recomputeNetworks(true);
+    if (networkEvent) {
+      latestEvent = networkEvent;
+    }
+
+    // Evaluate World Wishes (Lantern Festival doubles reward tiles!)
+    const { activeWishes, newlyCompleted } = evaluateWishes(this.cells, this.tiles, this.wishes);
+    this.wishes = activeWishes;
+
+    const wishTileMultiplier = this.activeWorldEvent?.type === 'lantern_festival' ? 2 : 1;
     for (const completedWish of newlyCompleted) {
       this.wishesCompleted++;
       this.score += completedWish.rewardHarmony * 5;
-      const rewardTiles = getWishRewardTiles(completedWish, this.ownedBlessings);
-      for (let i = 0; i < rewardTiles; i++) {
-        this.deck.push(drawWeightedBiome(this.rng));
-      }
-      this.refillHand();
+      const rewardTiles =
+        getWishRewardTiles(completedWish, this.ownedBlessings) * wishTileMultiplier;
+      this.addBonusDeckTiles(rewardTiles);
       latestEvent = { type: 'wish_completed', wish: completedWish };
     }
 
@@ -721,6 +1033,48 @@ export class PlanetState {
     ) {
       const nextWish = generateWish(this.cells, this.tiles, this.wishes, this.rng, ++this.wishCounter);
       if (nextWish) this.wishes.push(nextWish);
+    }
+
+    // Tick down active Celestial World Event & Starfall Shards, and schedule next event every ~9 turns
+    if (this.activeWorldEvent) {
+      const nextRemaining = this.activeWorldEvent.turnsRemaining - 1;
+      if (nextRemaining <= 0) {
+        this.activeWorldEvent = null;
+      } else {
+        this.activeWorldEvent = { ...this.activeWorldEvent, turnsRemaining: nextRemaining };
+      }
+    }
+    if (this.starfallShards.length > 0) {
+      this.starfallShards = this.starfallShards
+        .map((s) => ({ ...s, turnsRemaining: s.turnsRemaining - 1 }))
+        .filter((s) => s.turnsRemaining > 0 && this.tiles[s.tileId].biome === null);
+    }
+
+    if (
+      this.mode === 'voyage' &&
+      this.activeWorldEvent === null &&
+      this.turn > 0 &&
+      this.turn % WORLD_EVENT_INTERVAL === 0
+    ) {
+      const nextEvent = pickNextWorldEvent(this.rng, this.lastWorldEventType, this.turn);
+      this.activeWorldEvent = nextEvent;
+      this.lastWorldEventType = nextEvent.type;
+      let spawnedShards: StarfallShard[] = [];
+      if (nextEvent.type === 'meteor_shower') {
+        spawnedShards = spawnStarfallShards(
+          this.cells,
+          this.tiles,
+          this.rng,
+          2,
+          WORLD_EVENT_DURATION,
+        );
+        this.starfallShards = spawnedShards;
+      }
+      latestEvent = {
+        type: 'world_event_started',
+        event: nextEvent,
+        shards: spawnedShards,
+      };
     }
 
     // Check Era Wonder unlocks & Era I-V progression
@@ -750,11 +1104,44 @@ export class PlanetState {
       }
     }
 
-    // Check planet completion
+    // Epoch Goal Bar -> 1-of-2 Tile Pack Draft (Voyage mode)
+    const epochEvent = this.checkEpochAdvance();
+    if (epochEvent) {
+      latestEvent = epochEvent;
+    }
+
+    // Update Captain's Log live records (highestFlow, highestScore)
+    this.updateCaptainsLogLive(flow.multiplier);
+
+    // Check Planet Trial victory / failure first if a Trial is active
+    if (this.activeTrial && !this.isComplete) {
+      const progress = this.computeTrialProgress();
+      if (progress?.completed) {
+        this.isComplete = true;
+        const finalStats = this.computeStats();
+        this.recordCompletionRewards(finalStats);
+        if (!this.captainsLog.completedTrials.includes(this.activeTrial.id)) {
+          this.captainsLog = {
+            ...this.captainsLog,
+            completedTrials: [...this.captainsLog.completedTrials, this.activeTrial.id],
+          };
+          this.saveCaptainsLog();
+        }
+        latestEvent = { type: 'trial_won', trial: this.activeTrial, stats: finalStats };
+      } else if (progress?.failed) {
+        this.isComplete = true;
+        const finalStats = this.computeStats();
+        latestEvent = { type: 'planet_completed', stats: finalStats };
+      }
+    }
+
+    // Check standard Voyage planet completion (don't end on empty deck if a Pack Draft is waiting, but always end if all 162 tiles are filled!)
     const placedCount = this.countPlacedTiles();
     if (
       !this.isComplete &&
-      (placedCount >= this.cells.length || (this.mode === 'voyage' && this.getDeckRemaining() === 0))
+      !this.activeTrial &&
+      (placedCount >= this.cells.length ||
+        (this.mode === 'voyage' && this.pendingPackDraft === null && this.getDeckRemaining() === 0))
     ) {
       this.isComplete = true;
       const finalStats = this.computeStats();
@@ -766,6 +1153,32 @@ export class PlanetState {
     this.saveActivePlanet();
     this.emit();
     return preview;
+  }
+
+  /**
+   * Selects 1 of the 2 pending Epoch Tile Packs and shuffles its biomes into the Voyage deck.
+   */
+  chooseTilePack(packId: TilePackId): boolean {
+    if (!this.pendingPackDraft) return false;
+    const chosen = this.pendingPackDraft.find((p) => p.id === packId);
+    if (!chosen) return false;
+
+    const additions = [...chosen.biomes];
+    for (let i = additions.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = additions[i];
+      additions[i] = additions[j];
+      additions[j] = tmp;
+    }
+
+    this.deck.push(...additions);
+    this.refillHand();
+    this.pendingPackDraft = null;
+
+    this.lastEvent = { type: 'pack_chosen', pack: chosen };
+    this.saveActivePlanet();
+    this.emit();
+    return true;
   }
 
   /**
@@ -781,7 +1194,7 @@ export class PlanetState {
     }
     this.pendingBlessingDraft = null;
 
-    // Immediately re-evaluate evolutions & climate with the new blessing
+    // Immediately re-evaluate evolutions, climate & networks with the new blessing
     const evolutions = recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
     let codexUpdated = false;
     for (const evo of evolutions) {
@@ -793,6 +1206,7 @@ export class PlanetState {
     if (codexUpdated) this.saveMetaProgress();
 
     recalculateClimate(this.cells, this.tiles);
+    this.recomputeNetworks(true);
 
     // Clamp raincaller charge if Monsoon Blessing lowered maxCharge
     const maxCharge = this.getRaincallerMaxCharge();
@@ -807,8 +1221,44 @@ export class PlanetState {
   }
 
   /**
-   * Triggers the rechargeable Raincaller power over `tileId` and its surrounding ring,
-   * boosting moisture, blooming dry tiles, and awarding bonus Harmony & Score.
+   * Tactical Aether Power 1 — Flux Reroll (2 Aether):
+   * Cycles all cards in hand back into the deck, shuffles, and draws fresh cards.
+   */
+  useFluxReroll(): boolean {
+    if (this.mode !== 'voyage' || this.isComplete) return false;
+    if (this.deck.length === 0 || this.hand.length === 0) return false;
+
+    const cost = AETHER_POWER_COSTS.flux;
+    if (this.resources.aether < cost) return false;
+
+    this.pushUndoSnapshot();
+    this.resources = { ...this.resources, aether: this.resources.aether - cost };
+
+    const returned = [...this.hand];
+    this.hand = [];
+    this.deck.push(...returned);
+    for (let i = this.deck.length - 1; i > 0; i--) {
+      const j = Math.floor(this.rng() * (i + 1));
+      const tmp = this.deck[i];
+      this.deck[i] = this.deck[j];
+      this.deck[j] = tmp;
+    }
+    this.refillHand();
+
+    this.lastEvent = {
+      type: 'power_used',
+      powerId: 'flux',
+      aetherCost: cost,
+    };
+    this.saveActivePlanet();
+    this.emit();
+    return true;
+  }
+
+  /**
+   * Tactical Aether Power 2 — Raincaller (3 Aether, or free when charged / in Sandbox):
+   * Summons rain over `tileId` + surrounding ring, irrigating soil, cooling Volcanoes,
+   * and awarding Vitality, Harmony & Score.
    */
   triggerRaincaller(
     tileId: number,
@@ -817,8 +1267,25 @@ export class PlanetState {
     if (!cell) return null;
 
     const maxCharge = this.getRaincallerMaxCharge();
-    const isReady = this.raincallerCharge >= maxCharge;
-    if (!isReady && this.mode !== 'sandbox') return null;
+    const hasFreeCharge = this.raincallerCharge >= maxCharge;
+    const cost = AETHER_POWER_COSTS.raincaller;
+    const canPayAether = this.resources.aether >= cost;
+
+    if (this.mode !== 'sandbox' && !hasFreeCharge && !canPayAether) {
+      return null;
+    }
+
+    this.pushUndoSnapshot();
+
+    if (this.mode !== 'sandbox') {
+      if (hasFreeCharge) {
+        this.raincallerCharge = 0;
+      } else {
+        this.resources = { ...this.resources, aether: this.resources.aether - cost };
+      }
+    } else {
+      this.raincallerCharge = 0;
+    }
 
     const radius = hasBlessing(this.ownedBlessings, 'monsoon_blessing') ? 2 : 1;
     const dists = getTilesWithinSteps(this.cells, tileId, radius);
@@ -830,11 +1297,16 @@ export class PlanetState {
 
     recalculateClimate(this.cells, this.tiles);
 
-    const harmonyBonus = radius === 2 ? 6 : 4;
+    const harmonyBonus = radius === 2 ? 6 : 5;
     this.raincallerHarmonyBonus = Math.min(20, this.raincallerHarmonyBonus + harmonyBonus);
     this.score += harmonyBonus * 10;
-    this.raincallerCharge = 0;
+    this.resources = {
+      ...this.resources,
+      vitality: this.resources.vitality + 3,
+    };
     this.raincallerUses++;
+
+    this.checkEpochAdvance();
 
     this.lastEvent = {
       type: 'raincaller_used',
@@ -845,6 +1317,108 @@ export class PlanetState {
     this.saveActivePlanet();
     this.emit();
     return { affectedTileIds, harmonyBonus };
+  }
+
+  /**
+   * Tactical Aether Power 3 — Awaken Surge (5 Aether, or free in Sandbox):
+   * Targets any placed tile to rescore all its active synergies a second time and boost Flow!
+   */
+  useAwakenSurge(
+    tileId: number,
+  ): { bonusScore: number; affectedTileIds: number[] } | null {
+    const cell = this.cells[tileId];
+    const tile = this.tiles[tileId];
+    if (!cell || !tile || tile.biome === null) return null;
+
+    const cost = AETHER_POWER_COSTS.awaken;
+    if (this.mode !== 'sandbox' && this.resources.aether < cost) return null;
+
+    this.pushUndoSnapshot();
+
+    const paidCost = this.mode === 'sandbox' ? 0 : cost;
+    if (paidCost > 0) {
+      this.resources = { ...this.resources, aether: this.resources.aether - paidCost };
+    }
+
+    const links = getTileSynergyLinks(this.cells, this.tiles, tileId, this.ownedBlessings);
+    const linkPoints = links.reduce((sum, l) => sum + Math.max(0, l.points), 0);
+    const evoOrLeyBoost = cell.isPentagon || tile.evolution !== 'none' ? 2 : 1;
+    const rawBonus = (20 + linkPoints) * evoOrLeyBoost;
+
+    // Boost Flow!
+    this.comboStreak++;
+    this.flowPoints = Math.min(10, this.flowPoints + 2);
+    const flow = computeFlowState(this.flowPoints, this.comboStreak);
+    const leyLineScoreMultiplier = 1 + this.leyLines.length * 0.1;
+    const bonusScore = Math.round(rawBonus * flow.multiplier * leyLineScoreMultiplier);
+    this.score += bonusScore;
+
+    const affectedTileIds = [tileId, ...links.map((l) => l.toTileId)];
+
+    this.updateCaptainsLogLive(flow.multiplier);
+    this.checkEpochAdvance();
+
+    this.lastEvent = {
+      type: 'power_used',
+      powerId: 'awaken',
+      tileId,
+      aetherCost: paidCost,
+      bonusScore,
+      affectedTileIds,
+    };
+    this.saveActivePlanet();
+    this.emit();
+    return { bonusScore, affectedTileIds };
+  }
+
+  /**
+   * Starts one of the 5 handcrafted Planet Trials with its custom archetype, seed, and deck limit.
+   */
+  startTrial(trialId: TrialId): void {
+    const trial = getTrialDefinition(trialId);
+    this.initFreshPlanet({
+      seed: trial.seed,
+      mode: 'voyage',
+      archetype: trial.archetype,
+      starterTerrain: true,
+      trial,
+    });
+    this.saveActivePlanet();
+    this.emit();
+  }
+
+  getCaptainsLog(): CaptainsLog {
+    return {
+      ...this.captainsLog,
+      bestScoresByArchetype: { ...this.captainsLog.bestScoresByArchetype },
+      completedTrials: [...this.captainsLog.completedTrials],
+    };
+  }
+
+  /**
+   * Helper for deterministic testing / debugging of Celestial World Events.
+   */
+  triggerWorldEventForTest(type: WorldEventType): void {
+    const event = createActiveWorldEvent(type, this.turn, WORLD_EVENT_DURATION);
+    this.activeWorldEvent = event;
+    this.lastWorldEventType = type;
+    if (type === 'meteor_shower') {
+      this.starfallShards = spawnStarfallShards(
+        this.cells,
+        this.tiles,
+        this.rng,
+        2,
+        WORLD_EVENT_DURATION,
+      );
+    } else {
+      this.starfallShards = [];
+    }
+    this.lastEvent = {
+      type: 'world_event_started',
+      event,
+      shards: [...this.starfallShards],
+    };
+    this.emit();
   }
 
   undo(): boolean {
@@ -863,6 +1437,17 @@ export class PlanetState {
     this.comboStreak = prev.comboStreak;
     this.flowPoints = prev.flowPoints;
     this.era = prev.era;
+    this.epoch = prev.epoch;
+    this.epochGoal = prev.epochGoal;
+    this.epochPrevGoal = prev.epochPrevGoal;
+    this.pendingPackDraft = prev.pendingPackDraft;
+    this.resources = { ...prev.resources };
+    this.rewardedTradeRouteIds = new Set(prev.rewardedTradeRouteIds);
+    this.rewardedLeyLineIds = new Set(prev.rewardedLeyLineIds);
+    this.rewardedLandmarkIds = new Set(prev.rewardedLandmarkIds);
+    this.activeWorldEvent = prev.activeWorldEvent;
+    this.lastWorldEventType = prev.lastWorldEventType;
+    this.starfallShards = prev.starfallShards;
     this.ownedBlessings = prev.ownedBlessings;
     this.pendingBlessingDraft = prev.pendingBlessingDraft;
     this.raincallerCharge = prev.raincallerCharge;
@@ -872,6 +1457,7 @@ export class PlanetState {
     this.isComplete = prev.isComplete;
 
     recalculateClimate(this.cells, this.tiles);
+    this.recomputeNetworks(false);
     this.lastEvent = { type: 'undo' };
     this.saveActivePlanet();
     this.emit();
@@ -907,6 +1493,7 @@ export class PlanetState {
       mode: nextMode,
       archetype: nextArchetype,
       starterTerrain: useStarter,
+      trial: null,
     });
     this.saveActivePlanet();
     this.emit();
@@ -974,6 +1561,49 @@ export class PlanetState {
     };
   }
 
+  private computeTrialProgress(): TrialProgress | null {
+    if (!this.activeTrial) return null;
+    return evaluateTrialProgress(this.activeTrial, {
+      cells: this.cells,
+      tiles: this.tiles,
+      tradeRoutes: this.tradeRoutes,
+      leyLines: this.leyLines,
+      resources: this.resources,
+      era: this.era,
+      deckRemaining: this.getDeckRemaining(),
+    });
+  }
+
+  private updateCaptainsLogLive(flowMultiplier: number): void {
+    let changed = false;
+    let highestScore = this.captainsLog.highestScore;
+    let highestFlow = this.captainsLog.highestFlow;
+    const bestScores = { ...this.captainsLog.bestScoresByArchetype };
+
+    if (this.score > highestScore) {
+      highestScore = this.score;
+      changed = true;
+    }
+    if (this.mode === 'voyage' && this.score > (bestScores[this.archetype] ?? 0)) {
+      bestScores[this.archetype] = this.score;
+      changed = true;
+    }
+    if (flowMultiplier > highestFlow) {
+      highestFlow = flowMultiplier;
+      changed = true;
+    }
+
+    if (changed) {
+      this.captainsLog = {
+        ...this.captainsLog,
+        highestScore,
+        highestFlow,
+        bestScoresByArchetype: bestScores,
+      };
+      this.saveCaptainsLog();
+    }
+  }
+
   private recordCompletionRewards(stats: PlanetStats): void {
     if (this.completionRecorded) return;
     this.completionRecorded = true;
@@ -981,6 +1611,18 @@ export class PlanetState {
     this.totalStars += earned;
     this.planetsCompleted++;
     this.saveMetaProgress();
+
+    const bestScores = { ...this.captainsLog.bestScoresByArchetype };
+    if (stats.score > (bestScores[this.archetype] ?? 0)) {
+      bestScores[this.archetype] = stats.score;
+    }
+    this.captainsLog = {
+      ...this.captainsLog,
+      bestScoresByArchetype: bestScores,
+      highestScore: Math.max(this.captainsLog.highestScore, stats.score),
+      totalVoyages: this.captainsLog.totalVoyages + 1,
+    };
+    this.saveCaptainsLog();
   }
 
   private countPlacedTiles(): number {
@@ -1062,6 +1704,19 @@ export class PlanetState {
       wishes: this.wishes.map((w) => ({ ...w })),
       wonders: this.wonders.map((w) => ({ ...w })),
       era: this.getEraInfo(),
+      epoch: this.epoch,
+      epochGoal: this.epochGoal,
+      epochPrevGoal: this.epochPrevGoal,
+      pendingPackDraft: this.pendingPackDraft ? [...this.pendingPackDraft] : null,
+      resources: { ...this.resources },
+      tradeRoutes: this.tradeRoutes.map((r) => ({ ...r, tileIds: [...r.tileIds] })),
+      leyLines: this.leyLines.map((l) => ({ ...l, tileIds: [...l.tileIds] })),
+      greatLandmarks: this.greatLandmarks.map((g) => ({ ...g, tileIds: [...g.tileIds] })),
+      activeWorldEvent: this.activeWorldEvent ? { ...this.activeWorldEvent } : null,
+      starfallShards: this.starfallShards.map((s) => ({ ...s })),
+      activeTrial: this.activeTrial,
+      trialProgress: this.computeTrialProgress(),
+      captainsLog: this.getCaptainsLog(),
       flow,
       blessings,
       activeBlessings: [...this.ownedBlessings],
@@ -1137,6 +1792,56 @@ export class PlanetState {
     }
   }
 
+  private saveCaptainsLog(): void {
+    if (!this.storage) return;
+    try {
+      this.storage.setItem(CAPTAINS_LOG_STORAGE_KEY, JSON.stringify(this.captainsLog));
+    } catch {
+      // Ignore quota errors
+    }
+  }
+
+  private loadCaptainsLog(): void {
+    if (!this.storage) return;
+    try {
+      const raw = this.storage.getItem(CAPTAINS_LOG_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<CaptainsLog>;
+      this.captainsLog = {
+        bestScoresByArchetype:
+          parsed.bestScoresByArchetype && typeof parsed.bestScoresByArchetype === 'object'
+            ? { ...parsed.bestScoresByArchetype }
+            : {},
+        highestScore:
+          typeof parsed.highestScore === 'number' && Number.isFinite(parsed.highestScore)
+            ? Math.max(0, Math.floor(parsed.highestScore))
+            : 0,
+        longestTradeRoute:
+          typeof parsed.longestTradeRoute === 'number' && Number.isFinite(parsed.longestTradeRoute)
+            ? Math.max(0, Math.floor(parsed.longestTradeRoute))
+            : 0,
+        highestFlow:
+          typeof parsed.highestFlow === 'number' && Number.isFinite(parsed.highestFlow)
+            ? Math.max(1, parsed.highestFlow)
+            : 1,
+        perfectRingsCompleted:
+          typeof parsed.perfectRingsCompleted === 'number' &&
+          Number.isFinite(parsed.perfectRingsCompleted)
+            ? Math.max(0, Math.floor(parsed.perfectRingsCompleted))
+            : 0,
+        completedTrials: Array.isArray(parsed.completedTrials)
+          ? [...parsed.completedTrials]
+          : [],
+        totalVoyages:
+          typeof parsed.totalVoyages === 'number' && Number.isFinite(parsed.totalVoyages)
+            ? Math.max(0, Math.floor(parsed.totalVoyages))
+            : 0,
+      };
+    } catch {
+      this.captainsLog = createEmptyCaptainsLog();
+    }
+  }
+
   saveActivePlanet(): void {
     if (!this.storage) return;
     const payload: PersistedActiveState = {
@@ -1153,6 +1858,18 @@ export class PlanetState {
       comboStreak: this.comboStreak,
       flowPoints: this.flowPoints,
       era: this.era,
+      epoch: this.epoch,
+      epochGoal: this.epochGoal,
+      epochPrevGoal: this.epochPrevGoal,
+      pendingPackDraft: this.pendingPackDraft ? this.pendingPackDraft.map((p) => p.id) : null,
+      resources: { ...this.resources },
+      rewardedTradeRouteIds: Array.from(this.rewardedTradeRouteIds),
+      rewardedLeyLineIds: Array.from(this.rewardedLeyLineIds),
+      rewardedLandmarkIds: Array.from(this.rewardedLandmarkIds),
+      activeWorldEvent: this.activeWorldEvent ? { ...this.activeWorldEvent } : null,
+      lastWorldEventType: this.lastWorldEventType,
+      starfallShards: this.starfallShards.map((s) => ({ ...s })),
+      activeTrialId: this.activeTrial ? this.activeTrial.id : null,
       ownedBlessings: [...this.ownedBlessings],
       pendingBlessingDraft: this.pendingBlessingDraft
         ? this.pendingBlessingDraft.map((b) => b.id)
@@ -1200,6 +1917,32 @@ export class PlanetState {
       this.comboStreak = parsed.comboStreak ?? 0;
       this.flowPoints = parsed.flowPoints ?? 0;
       this.era = Math.max(1, Math.min(5, parsed.era ?? 1));
+      this.epoch = Math.max(1, parsed.epoch ?? 1);
+      this.epochGoal = parsed.epochGoal ?? getEpochThreshold(this.epoch);
+      this.epochPrevGoal = parsed.epochPrevGoal ?? (this.epoch > 1 ? getEpochThreshold(this.epoch - 1) : 0);
+      this.pendingPackDraft = Array.isArray(parsed.pendingPackDraft)
+        ? parsed.pendingPackDraft
+            .map((id) => getTilePack(id))
+            .filter((p): p is TilePack => Boolean(p))
+        : null;
+      if (this.pendingPackDraft && this.pendingPackDraft.length === 0) {
+        this.pendingPackDraft = null;
+      }
+      this.resources = parsed.resources
+        ? {
+            vitality: parsed.resources.vitality ?? 0,
+            prosperity: parsed.resources.prosperity ?? 0,
+            aether: parsed.resources.aether ?? STARTING_AETHER,
+          }
+        : { vitality: 0, prosperity: 0, aether: STARTING_AETHER };
+      this.rewardedTradeRouteIds = new Set(parsed.rewardedTradeRouteIds ?? []);
+      this.rewardedLeyLineIds = new Set(parsed.rewardedLeyLineIds ?? []);
+      this.rewardedLandmarkIds = new Set(parsed.rewardedLandmarkIds ?? []);
+      this.activeWorldEvent = parsed.activeWorldEvent ?? null;
+      this.lastWorldEventType = parsed.lastWorldEventType ?? null;
+      this.starfallShards = Array.isArray(parsed.starfallShards) ? parsed.starfallShards : [];
+      this.activeTrial = parsed.activeTrialId ? getTrialDefinition(parsed.activeTrialId) : null;
+
       this.ownedBlessings = Array.isArray(parsed.ownedBlessings)
         ? parsed.ownedBlessings.filter((b): b is BlessingId => Boolean(getBlessing(b)))
         : [];
@@ -1250,10 +1993,14 @@ export class PlanetState {
 
       recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
       recalculateClimate(this.cells, this.tiles);
+      this.recomputeNetworks(false);
 
       const placed = this.countPlacedTiles();
+      const trialProg = this.computeTrialProgress();
       this.isComplete =
-        placed >= this.cells.length || (this.mode === 'voyage' && this.getDeckRemaining() === 0);
+        placed >= this.cells.length ||
+        Boolean(trialProg?.completed || trialProg?.failed) ||
+        (this.mode === 'voyage' && this.pendingPackDraft === null && this.getDeckRemaining() === 0);
       this.completionRecorded = this.isComplete;
       this.lastEvent = null;
       return true;
@@ -1327,6 +2074,15 @@ export class PlanetState {
     this.comboStreak = 0;
     this.flowPoints = 0;
     this.era = saved.stats.era ?? 1;
+    this.epoch = 1;
+    this.epochPrevGoal = 0;
+    this.epochGoal = getEpochThreshold(1);
+    this.pendingPackDraft = null;
+    this.resources = { vitality: 0, prosperity: 0, aether: STARTING_AETHER };
+    this.activeWorldEvent = null;
+    this.lastWorldEventType = null;
+    this.starfallShards = [];
+    this.activeTrial = null;
     this.ownedBlessings = Array.isArray(saved.blessings) ? [...saved.blessings] : [];
     this.pendingBlessingDraft = null;
     this.raincallerCharge = 0;
@@ -1357,6 +2113,7 @@ export class PlanetState {
 
     recalculateEvolutions(this.cells, this.tiles, this.ownedBlessings);
     recalculateClimate(this.cells, this.tiles);
+    this.recomputeNetworks(false);
 
     const harmony = calculateHarmony(this.tiles, this.wishesCompleted);
     this.wonders = createInitialWonders().map((w) => ({

@@ -838,4 +838,138 @@ export class Soundscape {
     const now = ctx.currentTime;
     this.playPluck(ctx, 520 * pitchScale, now, 0.09, 0.07, 0.12);
   }
+
+  public playPerfectRing(): void {
+    this.vibrate([12, 16, 22]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const notes = [587.33, 739.99, 880.0, 1174.66, 1479.98];
+    notes.forEach((hz, i) => {
+      this.playPluck(ctx, hz, now + i * 0.055, 0.78, 0.16, 0.65);
+    });
+    this.playCrystalChime(ctx, 1174.66, now + 0.18, 1.15, 0.14);
+  }
+
+  public playNetworkFormed(kind: 'trade' | 'ley'): void {
+    this.vibrate(kind === 'ley' ? [16, 20, 28] : [14, 18, 22]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    if (kind === 'trade') {
+      // Maritime golden trade-lane chord + gentle surf breeze
+      const notes = [293.66, 440.0, 587.33, 659.25, 880.0];
+      notes.forEach((hz, i) => {
+        this.playPluck(ctx, hz, now + i * 0.07, 1.05, 0.17, 0.68);
+      });
+      this.playNoiseBurst(ctx, now + 0.04, 0.42, 'bandpass', 780, 0.9, 0.08);
+    } else {
+      // Luminous violet Ley Line starlight constellation
+      const chimes = [739.99, 880.0, 1108.73, 1318.51, 1479.98];
+      chimes.forEach((hz, i) => {
+        this.playCrystalChime(ctx, hz, now + i * 0.065, 1.35, 0.13);
+      });
+      this.playPluck(ctx, 293.66, now, 1.2, 0.14, 0.72);
+    }
+  }
+
+  public playStarfallHarvest(): void {
+    this.vibrate([14, 18, 26]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Comet shimmer cascade + radiant harvest chord
+    this.playCrystalChime(ctx, 1760.0, now, 0.65, 0.11);
+    this.playCrystalChime(ctx, 1479.98, now + 0.05, 0.75, 0.12);
+    this.playCrystalChime(ctx, 1174.66, now + 0.1, 0.95, 0.14);
+    const chord = [587.33, 880.0, 1174.66];
+    chord.forEach((hz, i) => {
+      this.playPluck(ctx, hz, now + 0.14 + i * 0.05, 0.95, 0.16, 0.72);
+    });
+  }
+
+  public playPackDraft(): void {
+    this.vibrate([10, 16, 14]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Soft card shuffle rustle + warm deal notes
+    this.playNoiseBurst(ctx, now, 0.12, 'bandpass', 1900, 1.4, 0.08);
+    this.playNoiseBurst(ctx, now + 0.08, 0.1, 'bandpass', 2200, 1.4, 0.07);
+    const notes = [440.0, 587.33, 739.99];
+    notes.forEach((hz, i) => {
+      this.playPluck(ctx, hz, now + 0.04 + i * 0.06, 0.55, 0.15, 0.5);
+    });
+  }
+
+  public playFluxReroll(): void {
+    this.vibrate([10, 14]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    this.playNoiseBurst(ctx, now, 0.18, 'bandpass', 1400, 1.1, 0.09);
+    const notes = [880.0, 739.99, 587.33, 880.0];
+    notes.forEach((hz, i) => {
+      this.playPluck(ctx, hz, now + i * 0.045, 0.36, 0.12, 0.42);
+    });
+  }
+
+  public playAwakenSurge(): void {
+    this.vibrate([18, 24, 30]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Warm golden sunburst bloom
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(146.83, now);
+    osc.frequency.exponentialRampToValueAtTime(293.66, now + 0.35);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.18, now + 0.06);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+    osc.connect(gain);
+    if (this.sfxBus) gain.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.6);
+
+    const chord = [440.0, 587.33, 739.99, 987.77, 1174.66];
+    chord.forEach((hz, i) => {
+      this.playPluck(ctx, hz, now + 0.03 + i * 0.05, 1.1, 0.16, 0.72);
+    });
+    this.playCrystalChime(ctx, 1479.98, now + 0.2, 1.25, 0.14);
+  }
+
+  public playTensionTick(): void {
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    // Subtle muted wooden tension tap
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(155, now + 0.09);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(gain);
+    if (this.sfxBus) gain.connect(this.sfxBus);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  public playTrialVictory(): void {
+    this.vibrate([20, 25, 20, 25, 45]);
+    const ctx = this.getReadyContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const fanfare = [293.66, 369.99, 440.0, 587.33, 659.25, 739.99, 880.0, 1174.66];
+    fanfare.forEach((hz, i) => {
+      this.playPluck(ctx, hz, now + i * 0.075, 1.35, 0.18, 0.78);
+    });
+    this.playCrystalChime(ctx, 1174.66, now + 0.45, 1.7, 0.16);
+    this.playCrystalChime(ctx, 1479.98, now + 0.58, 1.8, 0.14);
+  }
 }

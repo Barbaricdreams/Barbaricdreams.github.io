@@ -11,6 +11,7 @@ import type {
   PlanetSnapshot,
   SynergyLink,
   WeatherMode,
+  WorldEventType,
 } from '../sim/types';
 import { AgentSystem } from './agents';
 import { createStudioEnvironment } from './environment';
@@ -136,6 +137,10 @@ export class PlanetScene {
   private themeInitialized = false;
   private auroraWonderUnlocked = false;
   private observatoryAuroraBoost = 0;
+  private activeWorldEventType: WorldEventType | null = null;
+  private eclipseBlend = 0;
+  private readonly sunBaseColor = new THREE.Color(1.45, 1.32, 0.96);
+  private readonly sunEclipseColor = new THREE.Color(0.08, 0.05, 0.14);
   private lastSnapshot: PlanetSnapshot | null = null;
   private lastHandledEvent: PlanetEvent | null = null;
 
@@ -391,6 +396,19 @@ export class PlanetScene {
     this.propBuilder.syncWorld(snapshot.tiles, snapshot.wonders);
     this.agentSystem.syncWorld(snapshot.tiles, snapshot.wonders, snapshot.blessings);
 
+    // Sync v4 Macro-Planet Networks, Starfall Shards, and Celestial World Events
+    this.vfxSystem.setTradeRoutes(snapshot.tradeRoutes, snapshot.tiles);
+    this.vfxSystem.setLeyLines(snapshot.leyLines, snapshot.tiles);
+    this.vfxSystem.setStarfallShards(snapshot.starfallShards, snapshot.tiles);
+
+    const nextEventType = snapshot.activeWorldEvent?.type ?? null;
+    if (nextEventType !== this.activeWorldEventType) {
+      this.activeWorldEventType = nextEventType;
+      this.applyEffectiveWindFactor();
+    }
+    this.agentSystem.setWorldEventBoost(this.activeWorldEventType);
+    this.agentSystem.setTradeRoutes(snapshot.tradeRoutes);
+
     this.auroraWonderUnlocked = snapshot.wonders.some(
       (w) => w.id === 'polar_aurora' && w.unlocked
     );
@@ -427,10 +445,32 @@ export class PlanetScene {
         this.agentSystem.triggerWishCelebration(ev.wish.tileId);
         this.vfxSystem.spawnShockwave(ev.wish.tileId, '#ffd84d', 4.6, 0.9, snapshot.tiles);
         this.triggerCameraPunch(0.22);
-      } else if (ev.type === 'era_up') {
+      } else if (ev.type === 'era_up' || ev.type === 'epoch_up') {
         this.triggerCameraPunch(0.36);
       } else if (ev.type === 'raincaller_used') {
         this.triggerRaincallerEffect(ev.tileId);
+      } else if (ev.type === 'power_used') {
+        if (ev.powerId === 'awaken' && ev.tileId !== undefined) {
+          this.triggerAwakenEffect(ev.tileId);
+        } else if (ev.powerId === 'raincaller' && ev.tileId !== undefined) {
+          this.triggerRaincallerEffect(ev.tileId);
+        }
+      } else if (ev.type === 'perfect_ring') {
+        for (let i = 0; i < ev.centerTileIds.length; i++) {
+          this.triggerPerfectRingEffect(ev.centerTileIds[i]);
+        }
+      } else if (ev.type === 'starfall_harvested') {
+        this.triggerAwakenEffect(ev.tileId);
+      } else if (ev.type === 'trade_route_formed') {
+        this.vfxSystem.spawnShockwave(ev.route.fromTileId, '#ffd84d', 4.6, 0.9, snapshot.tiles);
+        this.vfxSystem.spawnShockwave(ev.route.toTileId, '#ffd84d', 4.6, 0.9, snapshot.tiles);
+        this.triggerCameraPunch(0.28);
+      } else if (ev.type === 'ley_line_formed') {
+        this.vfxSystem.spawnShockwave(ev.leyLine.fromTileId, '#c084fc', 5.0, 0.95, snapshot.tiles);
+        this.vfxSystem.spawnShockwave(ev.leyLine.toTileId, '#c084fc', 5.0, 0.95, snapshot.tiles);
+        this.triggerCameraPunch(0.32);
+      } else if (ev.type === 'trial_won') {
+        this.triggerCameraPunch(0.4);
       } else if (ev.type === 'theme_changed') {
         this.setCosmeticTheme(ev.theme);
       }
@@ -439,12 +479,12 @@ export class PlanetScene {
 
   /**
    * Resets all transient 3D state (tile springs, agents, particles, camera momentum,
-   * stuck touch pointers, aurora/ring fade, and shader clock) for a fresh planet.
+   * stuck touch pointers, aurora/ring fade, v4 event/network VFX, and shader clock) for a fresh planet.
    */
   public resetForNewWorld(): void {
     this.tileMeshes.resetForNewWorld();
     this.agentSystem.resetForNewWorld();
-    this.vfxSystem.resetForNewWorld();
+    this.vfxSystem.reset();
 
     this.angularVel.set(0, 0);
     this.focusTargetQuat = null;
@@ -461,6 +501,13 @@ export class PlanetScene {
     this.ringEnabled = false;
     this.ringUniforms.uOpacity.value = 0;
     this.ringMesh.visible = false;
+
+    this.activeWorldEventType = null;
+    this.eclipseBlend = 0;
+    this.sunCoronaUniforms.uIntensity.value = 1.0;
+    this.sunCoronaMesh.scale.setScalar(1.0);
+    (this.sunMesh.material as THREE.MeshBasicMaterial).color.copy(this.sunBaseColor);
+    this.applyEffectiveWindFactor();
 
     this.elapsed = 0;
     this.lastFrameTime = performance.now();
@@ -485,6 +532,17 @@ export class PlanetScene {
     this.vfxSystem.spawnRaincallerStrike(tileId, this.lastSnapshot?.tiles ?? null);
     this.tileMeshes.triggerPlacementBounce(tileId);
     this.triggerCameraPunch(0.24);
+  }
+
+  public triggerAwakenEffect(tileId: number): void {
+    this.vfxSystem.triggerAwakenEffect(tileId, this.lastSnapshot?.tiles ?? null);
+    this.tileMeshes.triggerPlacementBounce(tileId);
+    this.triggerCameraPunch(0.32);
+  }
+
+  public triggerPerfectRingEffect(tileId: number): void {
+    this.vfxSystem.triggerPerfectRingEffect(tileId, this.lastSnapshot?.tiles ?? null);
+    this.triggerCameraPunch(0.26);
   }
 
   public triggerCameraPunch(strength = 0.25): void {
@@ -632,7 +690,14 @@ export class PlanetScene {
   public setWeatherMode(mode: WeatherMode): void {
     this.weatherMode = mode;
     this.agentSystem.setWeatherMode(mode);
-    this.propBuilder.setWindFactor(mode === 'rain' ? 1.85 : mode === 'clear' ? 0.75 : 1.0);
+    this.applyEffectiveWindFactor();
+  }
+
+  private applyEffectiveWindFactor(): void {
+    const baseWind =
+      this.weatherMode === 'rain' ? 1.85 : this.weatherMode === 'clear' ? 0.75 : 1.0;
+    const eventWind = this.activeWorldEventType === 'monsoon_winds' ? 2.25 : 1.0;
+    this.propBuilder.setWindFactor(Math.max(baseWind, eventWind));
   }
 
   public getWeatherMode(): WeatherMode {
@@ -941,17 +1006,32 @@ export class PlanetScene {
     this.moonLight.position.copy(this.moonDir).multiplyScalar(10);
     this.moonMesh.position.copy(this.moonDir).multiplyScalar(5.2);
 
+    const targetEclipse = this.activeWorldEventType === 'solar_eclipse' ? 1.0 : 0.0;
+    this.eclipseBlend = THREE.MathUtils.lerp(
+      this.eclipseBlend,
+      targetEclipse,
+      Math.min(1, dt * 2.4)
+    );
+    if (Math.abs(this.eclipseBlend - targetEclipse) < 0.002) {
+      this.eclipseBlend = targetEclipse;
+    }
+
     const facingSun = this.sunDir.z;
-    const dayFactor = THREE.MathUtils.smoothstep(facingSun, -0.35, 0.35);
+    const rawDayFactor = THREE.MathUtils.smoothstep(facingSun, -0.35, 0.35);
+    const dayFactor = rawDayFactor * (1.0 - this.eclipseBlend * 0.78);
     const nightFactor = 1.0 - dayFactor;
     const sunsetFactor = Math.exp(-Math.pow((facingSun - 0.02) * 3.6, 2));
 
-    // Rich coral-gold sunsets & luminous cobalt nights
+    // Rich coral-gold sunsets, luminous cobalt nights & dramatic violet-amber Solar Eclipse
     const sunCol = new THREE.Color('#fff6e5').lerp(new THREE.Color('#ff8748'), sunsetFactor * 0.88);
+    if (this.eclipseBlend > 0.001) {
+      sunCol.lerp(new THREE.Color('#b08cff'), this.eclipseBlend * 0.55);
+    }
     this.sunLight.color.copy(sunCol);
-    this.sunLight.intensity = 0.48 + dayFactor * 1.92 + sunsetFactor * 0.44;
-    this.moonLight.color.set('#7eaaff').lerp(new THREE.Color('#9ec2ff'), nightFactor * 0.4);
-    this.moonLight.intensity = 0.32 + nightFactor * 0.68;
+    this.sunLight.intensity =
+      (0.48 + dayFactor * 1.92 + sunsetFactor * 0.44) * (1.0 - this.eclipseBlend * 0.42);
+    this.moonLight.color.set('#7eaaff').lerp(new THREE.Color('#b8a4ff'), nightFactor * 0.4 + this.eclipseBlend * 0.35);
+    this.moonLight.intensity = 0.32 + nightFactor * 0.68 + this.eclipseBlend * 0.22;
 
     this.hemiLight.intensity = 0.46 + dayFactor * 0.46 + sunsetFactor * 0.1;
     this.hemiLight.color
@@ -963,9 +1043,17 @@ export class PlanetScene {
       .lerp(new THREE.Color('#523244'), sunsetFactor * 0.55)
       .lerp(new THREE.Color('#10172b'), nightFactor * 0.68);
 
-    // Sync shader uniforms
+    // Sync shader uniforms + dramatic Solar Eclipse corona rim boost
+    (this.sunMesh.material as THREE.MeshBasicMaterial).color
+      .copy(this.sunBaseColor)
+      .lerp(this.sunEclipseColor, this.eclipseBlend);
+    this.sunCoronaMesh.scale.setScalar(1.0 + this.eclipseBlend * 0.48);
     this.sunCoronaUniforms.uTime.value = this.elapsed;
-    this.sunCoronaUniforms.uHaloColor.value.copy(sunCol).lerp(new THREE.Color('#ff8c38'), 0.45);
+    this.sunCoronaUniforms.uIntensity.value = 1.0 + this.eclipseBlend * 1.2;
+    this.sunCoronaUniforms.uHaloColor.value
+      .copy(sunCol)
+      .lerp(new THREE.Color('#ff8c38'), 0.45)
+      .lerp(new THREE.Color('#ffae42'), this.eclipseBlend * 0.65);
     this.starfieldUniforms.uTime.value = this.elapsed;
     this.nebulaUniforms.uTime.value = this.elapsed;
 
@@ -996,12 +1084,18 @@ export class PlanetScene {
 
     this.auroraUniforms.uTime.value = this.elapsed;
     this.auroraUniforms.uSunDir.value.copy(this.sunDir);
-    const targetAurora =
-      this.weatherMode === 'aurora'
-        ? 1.0
-        : this.auroraWonderUnlocked
-          ? 0.92
-          : this.observatoryAuroraBoost * (0.35 + nightFactor * 0.65);
+    const eclipseAurora = this.eclipseBlend * 0.42;
+    const targetAurora = Math.min(
+      1.0,
+      Math.max(
+        eclipseAurora,
+        this.weatherMode === 'aurora'
+          ? 1.0
+          : this.auroraWonderUnlocked
+            ? 0.92
+            : this.observatoryAuroraBoost * (0.35 + nightFactor * 0.65)
+      )
+    );
     this.auroraUniforms.uIntensity.value = THREE.MathUtils.lerp(
       this.auroraUniforms.uIntensity.value,
       targetAurora,

@@ -6,8 +6,10 @@ import type {
   PlanetBlessing,
   TileCell,
   TileState,
+  TradeRoute,
   Vec3,
   WeatherMode,
+  WorldEventType,
 } from '../sim/types';
 import { OCEAN_WATER_HEIGHT, PLANET_RADIUS, getTileSurfaceHeight } from './tileMeshes';
 
@@ -339,6 +341,8 @@ export class AgentSystem {
   private birdWonderUnlocked = false;
   private balloonWonderUnlocked = false;
   private forestHeartActive = false;
+  private activeWorldEvent: WorldEventType | null = null;
+  private activeTradeRoutes: readonly TradeRoute[] = [];
 
   // Scratch objects (zero per-frame GC!)
   private readonly up = new THREE.Vector3(0, 1, 0);
@@ -428,7 +432,7 @@ export class AgentSystem {
       side: THREE.DoubleSide,
       flatShading: true,
     });
-    this.boatMesh = this.makeInstanced(boatGeo, boatMat, 16);
+    this.boatMesh = this.makeInstanced(boatGeo, boatMat, 24);
 
     // 5. Silky Multi-Ring Sailboat Wakes & Ocean Ripples
     const rippleGeo = new THREE.RingGeometry(0.016, 0.026, 16);
@@ -450,7 +454,7 @@ export class AgentSystem {
       emissiveIntensity: 0.14,
       flatShading: true,
     });
-    this.balloonMesh = this.makeInstanced(balloonGeo, this.balloonMat, 12);
+    this.balloonMesh = this.makeInstanced(balloonGeo, this.balloonMat, 18);
 
     // 7. Chimney Smoke Wisps
     const smokeGeo = new THREE.DodecahedronGeometry(0.014, 0);
@@ -589,11 +593,28 @@ export class AgentSystem {
     this.weatherMode = mode;
   }
 
+  public setWorldEventBoost(eventType: WorldEventType | null): void {
+    if (this.activeWorldEvent === eventType) return;
+    const prevFestival = this.activeWorldEvent === 'lantern_festival';
+    this.activeWorldEvent = eventType;
+    const nextFestival = eventType === 'lantern_festival';
+    if (prevFestival !== nextFestival) {
+      this.reconcileBalloons();
+    }
+  }
+
+  public setTradeRoutes(routes: readonly TradeRoute[]): void {
+    this.activeTradeRoutes = routes;
+    this.reconcileBoats();
+  }
+
   /**
    * Clears all world-specific agents, particles, wakes, storms, and timers
    * so nothing from a previous planet leaks onto a new world.
    */
   public resetForNewWorld(): void {
+    this.activeWorldEvent = null;
+    this.activeTradeRoutes = [];
     this.storms = [];
     this.birds = [];
     this.boats = [];
@@ -777,17 +798,39 @@ export class AgentSystem {
   }
 
   private reconcileBoats(): void {
-    const targetCount = Math.min(10, this.harborTileIds.length * 2);
+    const tradeBonus = this.activeTradeRoutes.length * 2;
+    const targetCount = Math.min(20, this.harborTileIds.length * 2 + tradeBonus);
     while (this.boats.length > targetCount) this.boats.pop();
     const sailPalette = ['#fffaf0', '#ff8570', '#ffd166', '#72efdd', '#9cb4ff'];
+    const tradeSailPalette = ['#ffe066', '#ffb703', '#fff5cc', '#ff9f43'];
 
     while (this.boats.length < targetCount) {
-      const harborA = this.harborTileIds[this.boats.length % this.harborTileIds.length];
-      const path = this.computeBoatRoute(harborA);
+      const idx = this.boats.length;
+      const isTradeBoat =
+        this.activeTradeRoutes.length > 0 &&
+        (idx >= this.harborTileIds.length * 2 || idx % 2 === 1);
+
+      let path: number[] | null = null;
+      if (isTradeBoat) {
+        const route = this.activeTradeRoutes[idx % this.activeTradeRoutes.length];
+        const oceanOnly = route.tileIds.filter((id) => this.tiles[id]?.biome === 'ocean');
+        const base = oceanOnly.length >= 2 ? oceanOnly : [...route.tileIds];
+        if (base.length >= 2) {
+          path = [...base, ...base.slice(0, -1).reverse()];
+        }
+      }
+
+      if (!path && this.harborTileIds.length > 0) {
+        const harborA = this.harborTileIds[idx % this.harborTileIds.length];
+        path = this.computeBoatRoute(harborA);
+      }
+
       if (!path || path.length < 2) break;
 
       const startCell = this.cells[path[0]];
       const nextCell = this.cells[path[1]];
+      if (!startCell || !nextCell) break;
+
       const dir = new THREE.Vector3(startCell.center.x, startCell.center.y, startCell.center.z);
       const heading = new THREE.Vector3(
         nextCell.center.x - startCell.center.x,
@@ -797,13 +840,15 @@ export class AgentSystem {
 
       this.boats.push({
         path,
-        segIndex: 0,
+        segIndex: isTradeBoat ? Math.floor(Math.random() * Math.max(1, path.length - 1)) : 0,
         segT: Math.random() * 0.5,
-        speed: 0.42 + Math.random() * 0.18,
+        speed: isTradeBoat ? 0.56 + Math.random() * 0.2 : 0.42 + Math.random() * 0.18,
         dir,
         heading,
         wakeTimer: 0,
-        color: sailPalette[this.boats.length % sailPalette.length],
+        color: isTradeBoat
+          ? tradeSailPalette[idx % tradeSailPalette.length]
+          : sailPalette[idx % sailPalette.length],
       });
     }
   }
@@ -889,25 +934,31 @@ export class AgentSystem {
   }
 
   private reconcileBalloons(): void {
-    const targetCount = this.balloonWonderUnlocked
+    const isFestival = this.activeWorldEvent === 'lantern_festival';
+    const baseTarget = this.balloonWonderUnlocked
       ? Math.min(8, Math.max(2, this.villageTileIds.length))
       : this.villageTileIds.length >= 4
         ? 2
         : 0;
+    const targetCount = isFestival
+      ? Math.min(16, Math.max(8, baseTarget + 6))
+      : baseTarget;
 
     while (this.balloons.length > targetCount) this.balloons.pop();
-    const palette = ['#ff6b6b', '#ffd166', '#4ecdc4', '#a78bfa', '#f97316', '#ec4899'];
+    const palette = isFestival
+      ? ['#ffd166', '#ff9f43', '#ff6b6b', '#ffeaa7', '#f97316', '#f472b6']
+      : ['#ff6b6b', '#ffd166', '#4ecdc4', '#a78bfa', '#f97316', '#ec4899'];
 
     while (this.balloons.length < targetCount) {
       const idx = this.balloons.length;
       const vId =
         this.villageTileIds.length > 0
           ? this.villageTileIds[idx % this.villageTileIds.length]
-          : idx * 7;
+          : idx * 11;
       const cell = this.cells[vId % this.cells.length];
       this.balloons.push({
         dir: new THREE.Vector3(cell.center.x, cell.center.y, cell.center.z),
-        altitude: PLANET_RADIUS + 0.28 + (idx % 3) * 0.045,
+        altitude: PLANET_RADIUS + 0.27 + (idx % 4) * 0.042,
         speed: 0.045 + (idx % 4) * 0.012,
         phase: idx * 1.4,
         color: palette[idx % palette.length],
@@ -997,10 +1048,15 @@ export class AgentSystem {
   public update(dt: number, elapsed: number, nightFactor: number, sunDir?: THREE.Vector3): void {
     const clampedDt = Math.min(dt, 0.05);
     const activeSun = sunDir ?? this.defaultSunDir;
+    const isFestival = this.activeWorldEvent === 'lantern_festival';
 
     this.birdFlapUniforms.uTime.value = elapsed;
-    this.balloonMat.emissiveIntensity = 0.1 + nightFactor * 0.85;
-    this.cartLanternMat.emissiveIntensity = 0.45 + nightFactor * 2.1;
+    this.balloonMat.emissiveIntensity = isFestival
+      ? Math.max(1.05, 0.55 + nightFactor * 1.1)
+      : 0.1 + nightFactor * 0.85;
+    this.cartLanternMat.emissiveIntensity = isFestival
+      ? Math.max(1.35, 0.75 + nightFactor * 2.1)
+      : 0.45 + nightFactor * 2.1;
 
     this.updateCloudsAndRain(clampedDt, elapsed, activeSun);
     this.updateBirds(clampedDt, elapsed);
@@ -1011,7 +1067,11 @@ export class AgentSystem {
     this.updateBalloons(clampedDt, elapsed);
     this.updateChimneySmoke(clampedDt);
     this.updateVolcanoEmbers(clampedDt, nightFactor);
-    this.updateFireflies(clampedDt, elapsed, nightFactor);
+    this.updateFireflies(
+      clampedDt,
+      elapsed,
+      isFestival ? Math.max(nightFactor, 0.68) : nightFactor
+    );
     this.updateSnowFlurries(elapsed);
     this.updatePollenMotes(elapsed, nightFactor);
   }
@@ -1019,13 +1079,14 @@ export class AgentSystem {
   private updateCloudsAndRain(dt: number, elapsed: number, sunDir: THREE.Vector3): void {
     let puffIdx = 0;
     let rainIdx = 0;
+    const isMonsoon = this.activeWorldEvent === 'monsoon_winds';
     const forceRain = this.weatherMode === 'rain';
     const forceClear = this.weatherMode === 'clear';
 
     for (let i = 0; i < this.clouds.length; i++) {
       const c = this.clouds[i];
       const windVec: Vec3 = tradeWindDirection({ x: c.dir.x, y: c.dir.y, z: c.dir.z });
-      const speedMult = forceRain ? 1.5 : 1.0;
+      const speedMult = isMonsoon ? 2.0 : forceRain ? 1.5 : 1.0;
 
       c.dir.x += windVec.x * c.speed * speedMult * dt;
       c.dir.y += windVec.y * c.speed * speedMult * dt;
@@ -1035,11 +1096,15 @@ export class AgentSystem {
       const tileId = findNearestTile(this.cells, { x: c.dir.x, y: c.dir.y, z: c.dir.z });
       const tile = this.tiles[tileId];
       if (tile?.biome === 'ocean') {
-        c.moisture = Math.min(1.0, c.moisture + dt * 0.25);
+        c.moisture = Math.min(1.0, c.moisture + dt * (isMonsoon ? 0.42 : 0.25));
       }
 
       const overMountain = tile?.biome === 'mountain';
-      c.isRaining = !forceClear && (forceRain || (overMountain && c.moisture > 0.35));
+      c.isRaining =
+        !forceClear &&
+        (forceRain ||
+          (isMonsoon && c.moisture > 0.28) ||
+          (overMountain && c.moisture > 0.35));
 
       if (c.isRaining) {
         c.moisture = Math.max(0.15, c.moisture - dt * 0.14);
@@ -1087,7 +1152,7 @@ export class AgentSystem {
       }
 
       if (c.isRaining) {
-        const streakCount = forceRain ? 8 : 5;
+        const streakCount = isMonsoon ? 9 : forceRain ? 8 : 5;
         for (let s = 0; s < streakCount; s++) {
           if (rainIdx >= this.rainMesh.instanceMatrix.count) break;
           const phase = (elapsed * 3.4 + i * 0.37 + s * 0.21) % 1.0;
@@ -1512,13 +1577,14 @@ export class AgentSystem {
   private updateBalloons(dt: number, elapsed: number): void {
     const count = Math.min(this.balloons.length, this.balloonMesh.instanceMatrix.count);
     this.balloonMesh.count = count;
+    const windMult = this.activeWorldEvent === 'monsoon_winds' ? 1.8 : 1.0;
 
     for (let i = 0; i < count; i++) {
       const b = this.balloons[i];
       const wind = tradeWindDirection({ x: b.dir.x, y: b.dir.y, z: b.dir.z });
-      b.dir.x += wind.x * b.speed * dt;
-      b.dir.y += wind.y * b.speed * dt;
-      b.dir.z += wind.z * b.speed * dt;
+      b.dir.x += wind.x * b.speed * windMult * dt;
+      b.dir.y += wind.y * b.speed * windMult * dt;
+      b.dir.z += wind.z * b.speed * windMult * dt;
       b.dir.normalize();
 
       const r = b.altitude + Math.sin(elapsed * 1.6 + b.phase) * 0.025;
@@ -1558,6 +1624,7 @@ export class AgentSystem {
       }
     }
 
+    const smokeWind = this.activeWorldEvent === 'monsoon_winds' ? 0.042 : 0.02;
     let writeIdx = 0;
     for (let i = 0; i < this.smoke.length; i++) {
       const s = this.smoke[i];
@@ -1567,9 +1634,9 @@ export class AgentSystem {
       const t = s.age / s.maxAge;
       const wind = tradeWindDirection({ x: s.normal.x, y: s.normal.y, z: s.normal.z });
       s.pos.addScaledVector(s.normal, 0.045 * dt);
-      s.pos.x += wind.x * 0.02 * dt;
-      s.pos.y += wind.y * 0.02 * dt;
-      s.pos.z += wind.z * 0.02 * dt;
+      s.pos.x += wind.x * smokeWind * dt;
+      s.pos.y += wind.y * smokeWind * dt;
+      s.pos.z += wind.z * smokeWind * dt;
 
       const scale = (0.45 + t * 1.15) * (1 - t);
       this.tmpQuat.identity();
