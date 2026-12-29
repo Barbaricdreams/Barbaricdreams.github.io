@@ -1,0 +1,23 @@
+{
+  "name": "orbita",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ORBITA — Living Pocket Planet: a procedural 3D tiny planet builder and ecosystem toy.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "three": "^0.174.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.174.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}

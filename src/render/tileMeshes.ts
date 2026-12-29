@@ -1,0 +1,928 @@
+import * as THREE from 'three';
+import { PLANET_GRID, mulberry32 } from '../math/geodesic';
+import type { BiomeType, EvolutionState, TileCell, TileState, WorldWish } from '../sim/types';
+import { createWaterMaterial, type WaterShaderUniforms } from './shaders/waterShader';
+
+export const PLANET_RADIUS = 1.6;
+export const OCEAN_WATER_HEIGHT = 0.012;
+
+interface TileSpring {
+  offset: number;
+  velocity: number;
+  active: boolean;
+}
+
+interface TileGeoRange {
+  terrainStart: number;
+  terrainCount: number;
+  waterStart: number;
+  waterCount: number;
+  edgeNeighbors: number[];
+  microHeight: number;
+}
+
+const BIOME_BASE_HEIGHT: Record<BiomeType, number> = {
+  ocean: -0.028,
+  meadow: 0.036,
+  forest: 0.042,
+  desert: 0.038,
+  village: 0.042,
+  windmill: 0.046,
+  observatory: 0.052,
+  mountain: 0.072,
+};
+
+const BIOME_PREVIEW_COLORS: Record<BiomeType, string> = {
+  ocean: '#38c8bc',
+  meadow: '#74cc72',
+  forest: '#3e8e57',
+  mountain: '#9aa4b2',
+  desert: '#e8bd72',
+  village: '#e08b5c',
+  windmill: '#e8c468',
+  observatory: '#9f8ce8',
+};
+
+export function getTileSurfaceHeight(tile: TileState, cell: TileCell): number {
+  const rng = mulberry32(cell.id * 997 + 31);
+  const micro = (rng() - 0.5) * 0.007;
+
+  if (!tile.biome) {
+    return 0.008 + (cell.isPentagon ? 0.005 : 0) + micro * 0.4;
+  }
+
+  let h = BIOME_BASE_HEIGHT[tile.biome] + micro;
+  switch (tile.evolution) {
+    case 'snow_peak':
+      h += 0.024;
+      break;
+    case 'glacial_spring':
+      h += 0.008;
+      break;
+    case 'ancient_canopy':
+      h += 0.007;
+      break;
+    case 'stargazer_spire':
+      h += 0.014;
+      break;
+    case 'harbor':
+      h -= 0.008;
+      break;
+    case 'prosperous_hamlet':
+      h += 0.005;
+      break;
+    case 'wildflower_valley':
+    case 'golden_wheat':
+      h += 0.003;
+      break;
+    default:
+      break;
+  }
+
+  if (tile.biome === 'ocean') {
+    return OCEAN_WATER_HEIGHT;
+  }
+  return h;
+}
+
+function getTileColors(
+  tile: TileState,
+  cell: TileCell,
+  outTop: THREE.Color,
+  outSide: THREE.Color,
+  outApex: THREE.Color
+): void {
+  if (!tile.biome) {
+    if (cell.isPentagon) {
+      outTop.set('#4c5f82');
+      outApex.set('#5c739c');
+      outSide.set('#303c54');
+    } else {
+      outTop.set('#3b465c');
+      outApex.set('#455169');
+      outSide.set('#283042');
+    }
+    return;
+  }
+
+  switch (tile.biome) {
+    case 'ocean':
+      outTop.set(tile.evolution === 'deep_reef' ? '#124668' : '#1b6480');
+      outApex.copy(outTop);
+      outSide.set('#10354f');
+      break;
+    case 'meadow':
+      if (tile.evolution === 'golden_wheat') {
+        outTop.set('#d9b652');
+        outApex.set('#e8c968');
+        outSide.set('#967c3a');
+      } else if (tile.evolution === 'wildflower_valley') {
+        outTop.set('#73cc70');
+        outApex.set('#84d97e');
+        outSide.set('#4a8a4b');
+      } else if (cell.climateZone === 'polar') {
+        outTop.set('#86b592');
+        outApex.set('#9bc4a5');
+        outSide.set('#557860');
+      } else {
+        outTop.set('#6ec26b');
+        outApex.set('#7dcf78');
+        outSide.set('#478449');
+      }
+      break;
+    case 'forest':
+      if (tile.evolution === 'ancient_canopy') {
+        outTop.set('#2e7549');
+        outApex.set('#388555');
+        outSide.set('#1e4f32');
+      } else if (cell.climateZone === 'polar') {
+        outTop.set('#4c7c6a');
+        outApex.set('#5e8f7d');
+        outSide.set('#325448');
+      } else {
+        outTop.set('#3e8e57');
+        outApex.set('#4aa065');
+        outSide.set('#28603b');
+      }
+      break;
+    case 'mountain':
+      if (tile.evolution === 'snow_peak') {
+        outTop.set('#a3b1bd');
+        outApex.set('#eaf2f7');
+        outSide.set('#606c78');
+      } else if (tile.evolution === 'glacial_spring') {
+        outTop.set('#7c98a8');
+        outApex.set('#cde3ee');
+        outSide.set('#4e6473');
+      } else {
+        outTop.set('#828894');
+        outApex.set(cell.climateZone === 'polar' ? '#d4e1ea' : '#9ea4b0');
+        outSide.set('#555b66');
+      }
+      break;
+    case 'desert':
+      if (tile.evolution === 'emerald_oasis') {
+        outTop.set('#d4b96a');
+        outApex.set('#4bc4b2');
+        outSide.set('#9b7f44');
+      } else {
+        outTop.set('#e5b96f');
+        outApex.set('#f0ca84');
+        outSide.set('#b08245');
+      }
+      break;
+    case 'village':
+      if (tile.evolution === 'harbor') {
+        outTop.set('#c4b08b');
+        outApex.set('#d4c29e');
+        outSide.set('#87775b');
+      } else if (tile.evolution === 'prosperous_hamlet') {
+        outTop.set('#8ec06b');
+        outApex.set('#a1cf7c');
+        outSide.set('#5b8244');
+      } else {
+        outTop.set('#82b468');
+        outApex.set('#92c278');
+        outSide.set('#537842');
+      }
+      break;
+    case 'windmill':
+      outTop.set('#a2c468');
+      outApex.set('#b7d47c');
+      outSide.set('#6c8744');
+      break;
+    case 'observatory':
+      if (tile.evolution === 'stargazer_spire') {
+        outTop.set('#7b76a8');
+        outApex.set('#9b95cf');
+        outSide.set('#4c4870');
+      } else {
+        outTop.set('#87849c');
+        outApex.set('#9d9ab5');
+        outSide.set('#565468');
+      }
+      break;
+  }
+
+  // Gentle rain darkening & enrichment
+  if (tile.rainBoost > 0.02 && tile.biome !== 'ocean') {
+    const darken = 1 - Math.min(tile.rainBoost, 1) * 0.16;
+    outTop.multiplyScalar(darken);
+    outApex.multiplyScalar(darken);
+    outSide.multiplyScalar(darken);
+  }
+}
+
+export class TileMeshSystem {
+  public readonly group = new THREE.Group();
+  public readonly terrainMesh: THREE.Mesh;
+  public readonly waterMesh: THREE.Mesh;
+  public readonly waterUniforms: WaterShaderUniforms;
+
+  private readonly cells: readonly TileCell[] = PLANET_GRID;
+  private readonly ranges: TileGeoRange[] = [];
+  private readonly faceToTileId: Uint16Array;
+
+  private readonly terrainPos: Float32Array;
+  private readonly terrainNorm: Float32Array;
+  private readonly terrainCol: Float32Array;
+  private readonly terrainGeo: THREE.BufferGeometry;
+
+  private readonly waterPos: Float32Array;
+  private readonly waterShore: Float32Array;
+  private readonly waterDeep: Float32Array;
+  private readonly waterGeo: THREE.BufferGeometry;
+
+  private readonly leyMesh: THREE.Mesh;
+  private readonly leyMat: THREE.MeshBasicMaterial;
+  private readonly leyColors: Float32Array;
+  private readonly leyGeo: THREE.BufferGeometry;
+
+  private readonly ghostMesh: THREE.Mesh;
+  private readonly ghostMat: THREE.MeshStandardMaterial;
+  private ghostTileId: number | null = null;
+  private ghostPulse = 0;
+
+  private readonly wishMesh: THREE.InstancedMesh;
+  private activeWishes: readonly WorldWish[] = [];
+
+  private readonly springs: TileSpring[] = [];
+  private tileStates: readonly TileState[] = [];
+
+  // Reusable scratch objects to avoid GC in hot loops
+  private readonly tmpA = new THREE.Vector3();
+  private readonly tmpB = new THREE.Vector3();
+  private readonly tmpC = new THREE.Vector3();
+  private readonly tmpAB = new THREE.Vector3();
+  private readonly tmpAC = new THREE.Vector3();
+  private readonly tmpN = new THREE.Vector3();
+  private readonly tmpColTop = new THREE.Color();
+  private readonly tmpColSide = new THREE.Color();
+  private readonly tmpColApex = new THREE.Color();
+  private readonly tmpMat4 = new THREE.Matrix4();
+  private readonly tmpQuat = new THREE.Quaternion();
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpScale = new THREE.Vector3();
+
+  constructor() {
+    this.group.name = 'PlanetTiles';
+
+    // Precompute vertex counts and edge->neighbor mappings
+    let totalTerrainVerts = 0;
+    let totalWaterVerts = 0;
+
+    for (let i = 0; i < this.cells.length; i++) {
+      const cell = this.cells[i];
+      const n = cell.vertices.length;
+      const rng = mulberry32(cell.id * 997 + 31);
+      const microHeight = (rng() - 0.5) * 0.007;
+
+      // Map each polygon edge (v[e], v[(e+1)%n]) to the adjacent neighbor cell ID
+      const edgeNeighbors: number[] = [];
+      for (let e = 0; e < n; e++) {
+        const v0 = cell.vertices[e];
+        const v1 = cell.vertices[(e + 1) % n];
+        const mx = (v0.x + v1.x) * 0.5;
+        const my = (v0.y + v1.y) * 0.5;
+        const mz = (v0.z + v1.z) * 0.5;
+
+        let bestNb = cell.neighbors[0];
+        let bestDot = -Infinity;
+        for (let k = 0; k < cell.neighbors.length; k++) {
+          const nb = this.cells[cell.neighbors[k]];
+          const d = nb.center.x * mx + nb.center.y * my + nb.center.z * mz;
+          if (d > bestDot) {
+            bestDot = d;
+            bestNb = nb.id;
+          }
+        }
+        edgeNeighbors.push(bestNb);
+      }
+
+      const terrainCount = n * 15; // n center tris (3n) + n bevel quads (6n) + n side quads (6n)
+      const waterCount = n * 3; // n fan tris
+
+      this.ranges.push({
+        terrainStart: totalTerrainVerts,
+        terrainCount,
+        waterStart: totalWaterVerts,
+        waterCount,
+        edgeNeighbors,
+        microHeight,
+      });
+
+      totalTerrainVerts += terrainCount;
+      totalWaterVerts += waterCount;
+      this.springs.push({ offset: 0, velocity: 0, active: false });
+    }
+
+    this.faceToTileId = new Uint16Array(totalTerrainVerts / 3);
+    for (let i = 0; i < this.cells.length; i++) {
+      const r = this.ranges[i];
+      const startFace = r.terrainStart / 3;
+      const faceCount = r.terrainCount / 3;
+      for (let f = 0; f < faceCount; f++) {
+        this.faceToTileId[startFace + f] = i;
+      }
+    }
+
+    // 1. Merged Terrain Mesh (1 draw call)
+    this.terrainPos = new Float32Array(totalTerrainVerts * 3);
+    this.terrainNorm = new Float32Array(totalTerrainVerts * 3);
+    this.terrainCol = new Float32Array(totalTerrainVerts * 3);
+    this.terrainGeo = new THREE.BufferGeometry();
+    this.terrainGeo.setAttribute('position', new THREE.BufferAttribute(this.terrainPos, 3));
+    this.terrainGeo.setAttribute('normal', new THREE.BufferAttribute(this.terrainNorm, 3));
+    this.terrainGeo.setAttribute('color', new THREE.BufferAttribute(this.terrainCol, 3));
+
+    const terrainMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.84,
+      metalness: 0.04,
+      flatShading: true,
+    });
+    this.terrainMesh = new THREE.Mesh(this.terrainGeo, terrainMat);
+    this.terrainMesh.castShadow = true;
+    this.terrainMesh.receiveShadow = true;
+    this.group.add(this.terrainMesh);
+
+    // 2. Merged Ocean Water Cap Mesh (1 draw call)
+    this.waterPos = new Float32Array(totalWaterVerts * 3);
+    this.waterShore = new Float32Array(totalWaterVerts);
+    this.waterDeep = new Float32Array(totalWaterVerts);
+    const waterPhase = new Float32Array(totalWaterVerts);
+    for (let i = 0; i < this.cells.length; i++) {
+      const rng = mulberry32(i * 131 + 7);
+      const phase = rng() * Math.PI * 2;
+      const r = this.ranges[i];
+      for (let v = 0; v < r.waterCount; v++) {
+        waterPhase[r.waterStart + v] = phase;
+      }
+    }
+
+    this.waterGeo = new THREE.BufferGeometry();
+    this.waterGeo.setAttribute('position', new THREE.BufferAttribute(this.waterPos, 3));
+    this.waterGeo.setAttribute('aShoreFactor', new THREE.BufferAttribute(this.waterShore, 1));
+    this.waterGeo.setAttribute('aDeepFactor', new THREE.BufferAttribute(this.waterDeep, 1));
+    this.waterGeo.setAttribute('aWavePhase', new THREE.BufferAttribute(waterPhase, 1));
+
+    const { material: waterMat, uniforms: waterUniforms } = createWaterMaterial();
+    this.waterUniforms = waterUniforms;
+    this.waterMesh = new THREE.Mesh(this.waterGeo, waterMat);
+    this.group.add(this.waterMesh);
+
+    // 3. Pentagon Ley Node Rim Glow Mesh (1 draw call)
+    const { geo: leyGeo, colors: leyColors } = this.buildLeyNodeGeometry();
+    this.leyGeo = leyGeo;
+    this.leyColors = leyColors;
+    this.leyMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.leyMesh = new THREE.Mesh(this.leyGeo, this.leyMat);
+    this.group.add(this.leyMesh);
+
+    // 4. Ghost Preview Tile Mesh (1 draw call)
+    this.ghostMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      emissive: '#ffffff',
+      emissiveIntensity: 0.45,
+      transparent: true,
+      opacity: 0.62,
+      roughness: 0.4,
+      flatShading: true,
+      depthWrite: false,
+    });
+    this.ghostMesh = new THREE.Mesh(new THREE.BufferGeometry(), this.ghostMat);
+    this.ghostMesh.visible = false;
+    this.group.add(this.ghostMesh);
+
+    // 5. World Wish floating crystal beacons (1 draw call)
+    const wishGeo = new THREE.OctahedronGeometry(0.042, 0);
+    wishGeo.scale(0.85, 1.35, 0.85);
+    const wishMat = new THREE.MeshStandardMaterial({
+      color: '#ffe07d',
+      emissive: '#ffb838',
+      emissiveIntensity: 0.9,
+      roughness: 0.25,
+      metalness: 0.3,
+      flatShading: true,
+    });
+    this.wishMesh = new THREE.InstancedMesh(wishGeo, wishMat, 12);
+    this.wishMesh.count = 0;
+    this.wishMesh.frustumCulled = false;
+    this.group.add(this.wishMesh);
+
+    // Initialize default empty tiles so mesh is valid immediately
+    const initialStates: TileState[] = this.cells.map((c) => ({
+      id: c.id,
+      biome: null,
+      evolution: 'none' as EvolutionState,
+      temperature: 0.5,
+      moisture: 0.2,
+      rainBoost: 0,
+      placedTurn: -1,
+    }));
+    this.syncTiles(initialStates, []);
+  }
+
+  private buildLeyNodeGeometry(): { geo: THREE.BufferGeometry; colors: Float32Array } {
+    const pentagons = this.cells.filter((c) => c.isPentagon);
+    const vertCount = pentagons.length * 5 * 6; // 5 edges * 2 tris * 3 verts
+    const positions = new Float32Array(vertCount * 3);
+    const colors = new Float32Array(vertCount * 3);
+
+    let ptr = 0;
+    for (let p = 0; p < pentagons.length; p++) {
+      const cell = pentagons[p];
+      const r = PLANET_RADIUS + 0.017;
+      for (let e = 0; e < 5; e++) {
+        const v0 = cell.vertices[e];
+        const v1 = cell.vertices[(e + 1) % 5];
+
+        // Outer edge inset 0.955, inner edge inset 0.84
+        const o0x = (cell.center.x * 0.045 + v0.x * 0.955) * r;
+        const o0y = (cell.center.y * 0.045 + v0.y * 0.955) * r;
+        const o0z = (cell.center.z * 0.045 + v0.z * 0.955) * r;
+
+        const o1x = (cell.center.x * 0.045 + v1.x * 0.955) * r;
+        const o1y = (cell.center.y * 0.045 + v1.y * 0.955) * r;
+        const o1z = (cell.center.z * 0.045 + v1.z * 0.955) * r;
+
+        const i0x = (cell.center.x * 0.16 + v0.x * 0.84) * r;
+        const i0y = (cell.center.y * 0.16 + v0.y * 0.84) * r;
+        const i0z = (cell.center.z * 0.16 + v0.z * 0.84) * r;
+
+        const i1x = (cell.center.x * 0.16 + v1.x * 0.84) * r;
+        const i1y = (cell.center.y * 0.16 + v1.y * 0.84) * r;
+        const i1z = (cell.center.z * 0.16 + v1.z * 0.84) * r;
+
+        const verts = [
+          o0x, o0y, o0z,
+          o1x, o1y, o1z,
+          i1x, i1y, i1z,
+          o0x, o0y, o0z,
+          i1x, i1y, i1z,
+          i0x, i0y, i0z,
+        ];
+        for (let k = 0; k < verts.length; k++) {
+          positions[ptr++] = verts[k];
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    return { geo, colors };
+  }
+
+  public syncTiles(tiles: readonly TileState[], wishes: readonly WorldWish[]): void {
+    this.tileStates = tiles;
+    this.activeWishes = wishes.filter((w) => !w.completed);
+
+    for (let i = 0; i < this.cells.length; i++) {
+      this.writeTileGeometry(i);
+      this.writeWaterGeometry(i);
+    }
+
+    this.terrainGeo.attributes.position.needsUpdate = true;
+    this.terrainGeo.attributes.normal.needsUpdate = true;
+    this.terrainGeo.attributes.color.needsUpdate = true;
+    this.terrainGeo.computeBoundingSphere();
+
+    this.waterGeo.attributes.position.needsUpdate = true;
+    this.waterGeo.attributes.aShoreFactor.needsUpdate = true;
+    this.waterGeo.attributes.aDeepFactor.needsUpdate = true;
+    this.waterGeo.computeBoundingSphere();
+
+    this.updateLeyNodeColors(0);
+  }
+
+  /**
+   * Triggers a bouncy spring animation on the placed tile and a gentle outward ripple
+   * on its immediate neighbors.
+   */
+  public triggerPlacementBounce(tileId: number, evolvedTileIds: readonly number[] = []): void {
+    if (tileId < 0 || tileId >= this.springs.length) return;
+    const sp = this.springs[tileId];
+    sp.offset = -0.055;
+    sp.velocity = 1.65;
+    sp.active = true;
+
+    const neighbors = this.cells[tileId].neighbors;
+    for (let i = 0; i < neighbors.length; i++) {
+      const nb = this.springs[neighbors[i]];
+      nb.velocity += 0.65;
+      nb.active = true;
+    }
+
+    for (let i = 0; i < evolvedTileIds.length; i++) {
+      const eid = evolvedTileIds[i];
+      if (eid !== tileId && eid >= 0 && eid < this.springs.length) {
+        const esp = this.springs[eid];
+        esp.velocity += 1.05;
+        esp.active = true;
+      }
+    }
+  }
+
+  public setPreview(tileId: number | null, biome: BiomeType | null, valid = true): void {
+    this.ghostTileId = tileId;
+    if (tileId === null || tileId < 0 || tileId >= this.cells.length) {
+      this.ghostMesh.visible = false;
+      return;
+    }
+
+    const cell = this.cells[tileId];
+    const colorHex = !valid
+      ? '#ff5f6d'
+      : biome
+        ? BIOME_PREVIEW_COLORS[biome]
+        : '#ffffff';
+
+    this.ghostMat.color.set(colorHex);
+    this.ghostMat.emissive.set(colorHex);
+    this.ghostMat.emissiveIntensity = valid ? 0.5 : 0.65;
+    this.ghostMat.opacity = valid ? 0.58 : 0.45;
+
+    // Rebuild lightweight ghost polygon cap
+    const n = cell.vertices.length;
+    const baseH =
+      biome && this.tileStates[tileId]
+        ? Math.max(BIOME_BASE_HEIGHT[biome], 0.024) + 0.025
+        : 0.045;
+    const rTop = PLANET_RADIUS + baseH;
+    const rBot = PLANET_RADIUS + baseH - 0.022;
+
+    const positions: number[] = [];
+    for (let e = 0; e < n; e++) {
+      const v0 = cell.vertices[e];
+      const v1 = cell.vertices[(e + 1) % n];
+
+      const t0x = (cell.center.x * 0.08 + v0.x * 0.92) * rTop;
+      const t0y = (cell.center.y * 0.08 + v0.y * 0.92) * rTop;
+      const t0z = (cell.center.z * 0.08 + v0.z * 0.92) * rTop;
+
+      const t1x = (cell.center.x * 0.08 + v1.x * 0.92) * rTop;
+      const t1y = (cell.center.y * 0.08 + v1.y * 0.92) * rTop;
+      const t1z = (cell.center.z * 0.08 + v1.z * 0.92) * rTop;
+
+      const cx = cell.center.x * (rTop + 0.006);
+      const cy = cell.center.y * (rTop + 0.006);
+      const cz = cell.center.z * (rTop + 0.006);
+
+      const b0x = (cell.center.x * 0.04 + v0.x * 0.96) * rBot;
+      const b0y = (cell.center.y * 0.04 + v0.y * 0.96) * rBot;
+      const b0z = (cell.center.z * 0.04 + v0.z * 0.96) * rBot;
+
+      const b1x = (cell.center.x * 0.04 + v1.x * 0.96) * rBot;
+      const b1y = (cell.center.y * 0.04 + v1.y * 0.96) * rBot;
+      const b1z = (cell.center.z * 0.04 + v1.z * 0.96) * rBot;
+
+      // Top fan
+      positions.push(cx, cy, cz, t0x, t0y, t0z, t1x, t1y, t1z);
+      // Side bevel
+      positions.push(t0x, t0y, t0z, b0x, b0y, b0z, b1x, b1y, b1z);
+      positions.push(t0x, t0y, t0z, b1x, b1y, b1z, t1x, t1y, t1z);
+    }
+
+    this.ghostMesh.geometry.dispose();
+    const gGeo = new THREE.BufferGeometry();
+    gGeo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    gGeo.computeVertexNormals();
+    this.ghostMesh.geometry = gGeo;
+    this.ghostMesh.visible = true;
+    this.ghostPulse = 0;
+  }
+
+  public getTileIdFromFaceIndex(faceIndex: number | null | undefined): number | null {
+    if (faceIndex === null || faceIndex === undefined) return null;
+    if (faceIndex < 0 || faceIndex >= this.faceToTileId.length) return null;
+    return this.faceToTileId[faceIndex];
+  }
+
+  public getSpringOffset(tileId: number): number {
+    return this.springs[tileId]?.offset ?? 0;
+  }
+
+  public update(dt: number, elapsed: number): void {
+    const clampedDt = Math.min(dt, 0.05);
+
+    // Update tile placement springs
+    let anyTerrainDirty = false;
+    let anyWaterDirty = false;
+
+    for (let i = 0; i < this.springs.length; i++) {
+      const sp = this.springs[i];
+      if (!sp.active) continue;
+
+      const stiffness = 210;
+      const damping = 14;
+      const acc = -stiffness * sp.offset - damping * sp.velocity;
+      sp.velocity += acc * clampedDt;
+      sp.offset += sp.velocity * clampedDt;
+
+      if (Math.abs(sp.offset) < 0.0003 && Math.abs(sp.velocity) < 0.001) {
+        sp.offset = 0;
+        sp.velocity = 0;
+        sp.active = false;
+      }
+
+      this.writeTileGeometry(i);
+      anyTerrainDirty = true;
+      if (this.tileStates[i]?.biome === 'ocean') {
+        this.writeWaterGeometry(i);
+        anyWaterDirty = true;
+      }
+    }
+
+    if (anyTerrainDirty) {
+      this.terrainGeo.attributes.position.needsUpdate = true;
+      this.terrainGeo.attributes.normal.needsUpdate = true;
+    }
+    if (anyWaterDirty) {
+      this.waterGeo.attributes.position.needsUpdate = true;
+    }
+
+    // Pulse pentagon Ley Node rims gently
+    this.updateLeyNodeColors(elapsed);
+
+    // Animate ghost preview bob
+    if (this.ghostMesh.visible && this.ghostTileId !== null) {
+      this.ghostPulse += clampedDt * 4.2;
+      const cell = this.cells[this.ghostTileId];
+      const lift = 0.012 + Math.sin(this.ghostPulse) * 0.008;
+      this.ghostMesh.position.set(cell.center.x * lift, cell.center.y * lift, cell.center.z * lift);
+    }
+
+    // Animate floating World Wish beacons
+    const wishCount = Math.min(this.activeWishes.length, 12);
+    this.wishMesh.count = wishCount;
+    for (let i = 0; i < wishCount; i++) {
+      const wish = this.activeWishes[i];
+      const cell = this.cells[wish.tileId];
+      const state = this.tileStates[wish.tileId];
+      if (!cell || !state) continue;
+
+      const surfH = getTileSurfaceHeight(state, cell);
+      const bob = 0.24 + Math.sin(elapsed * 3.1 + i * 1.7) * 0.025;
+      const r = PLANET_RADIUS + surfH + bob;
+
+      this.tmpA.set(cell.center.x, cell.center.y, cell.center.z);
+      this.tmpQuat.setFromUnitVectors(this.tmpUp, this.tmpA);
+      // Spin crystal around local surface normal
+      this.tmpB.set(0, 1, 0);
+      const spinQ = new THREE.Quaternion().setFromAxisAngle(this.tmpA, elapsed * 1.8 + i);
+      this.tmpQuat.premultiply(spinQ);
+
+      const pulse = 0.92 + Math.sin(elapsed * 4.5 + i) * 0.14;
+      this.tmpScale.setScalar(pulse);
+      this.tmpC.set(cell.center.x * r, cell.center.y * r, cell.center.z * r);
+      this.tmpMat4.compose(this.tmpC, this.tmpQuat, this.tmpScale);
+      this.wishMesh.setMatrixAt(i, this.tmpMat4);
+    }
+    if (wishCount > 0) {
+      this.wishMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  private updateLeyNodeColors(elapsed: number): void {
+    const pentagons = this.cells.filter((c) => c.isPentagon);
+    let ptr = 0;
+    const pulse = 0.65 + Math.sin(elapsed * 2.2) * 0.35;
+
+    for (let p = 0; p < pentagons.length; p++) {
+      const cell = pentagons[p];
+      const state = this.tileStates[cell.id];
+      const filled = state && state.biome !== null;
+
+      // Empty pentagons glow crystalline cyan-gold; filled ones soften to warm gold
+      const r = filled ? 0.45 * pulse : 0.42 + 0.38 * pulse;
+      const g = filled ? 0.36 * pulse : 0.78 + 0.2 * pulse;
+      const b = filled ? 0.18 * pulse : 0.95;
+
+      for (let v = 0; v < 30; v++) {
+        this.leyColors[ptr++] = r;
+        this.leyColors[ptr++] = g;
+        this.leyColors[ptr++] = b;
+      }
+    }
+    this.leyGeo.attributes.color.needsUpdate = true;
+  }
+
+  private writeTri(
+    vIdx: number,
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    colA: THREE.Color,
+    colB: THREE.Color,
+    colC: THREE.Color
+  ): number {
+    this.tmpA.set(ax, ay, az);
+    this.tmpB.set(bx, by, bz);
+    this.tmpC.set(cx, cy, cz);
+    this.tmpAB.subVectors(this.tmpB, this.tmpA);
+    this.tmpAC.subVectors(this.tmpC, this.tmpA);
+    this.tmpN.crossVectors(this.tmpAB, this.tmpAC).normalize();
+
+    const p = vIdx * 3;
+    this.terrainPos[p] = ax; this.terrainPos[p + 1] = ay; this.terrainPos[p + 2] = az;
+    this.terrainPos[p + 3] = bx; this.terrainPos[p + 4] = by; this.terrainPos[p + 5] = bz;
+    this.terrainPos[p + 6] = cx; this.terrainPos[p + 7] = cy; this.terrainPos[p + 8] = cz;
+
+    this.terrainNorm[p] = this.tmpN.x; this.terrainNorm[p + 1] = this.tmpN.y; this.terrainNorm[p + 2] = this.tmpN.z;
+    this.terrainNorm[p + 3] = this.tmpN.x; this.terrainNorm[p + 4] = this.tmpN.y; this.terrainNorm[p + 5] = this.tmpN.z;
+    this.terrainNorm[p + 6] = this.tmpN.x; this.terrainNorm[p + 7] = this.tmpN.y; this.terrainNorm[p + 8] = this.tmpN.z;
+
+    this.terrainCol[p] = colA.r; this.terrainCol[p + 1] = colA.g; this.terrainCol[p + 2] = colA.b;
+    this.terrainCol[p + 3] = colB.r; this.terrainCol[p + 4] = colB.g; this.terrainCol[p + 5] = colB.b;
+    this.terrainCol[p + 6] = colC.r; this.terrainCol[p + 7] = colC.g; this.terrainCol[p + 8] = colC.b;
+
+    return vIdx + 3;
+  }
+
+  private writeTileGeometry(tileId: number): void {
+    const cell = this.cells[tileId];
+    const state = this.tileStates[tileId];
+    const range = this.ranges[tileId];
+    const n = cell.vertices.length;
+
+    const springOffset = this.springs[tileId].offset;
+    const rawH = state.biome ? BIOME_BASE_HEIGHT[state.biome] + range.microHeight : 0.008 + (cell.isPentagon ? 0.005 : 0);
+    let evoBonus = 0;
+    if (state.evolution === 'snow_peak') evoBonus = 0.024;
+    else if (state.evolution === 'glacial_spring') evoBonus = 0.008;
+    else if (state.evolution === 'ancient_canopy') evoBonus = 0.007;
+    else if (state.evolution === 'stargazer_spire') evoBonus = 0.014;
+    else if (state.evolution === 'harbor') evoBonus = -0.008;
+    else if (state.evolution === 'prosperous_hamlet') evoBonus = 0.005;
+
+    const topH = rawH + evoBonus + springOffset;
+    const outerTopR = PLANET_RADIUS + topH - 0.008;
+    const innerTopR = PLANET_RADIUS + topH;
+    const baseR = PLANET_RADIUS - 0.055;
+
+    // Apex lift creates faceted peaks for mountains and gentle domes for rolling terrain
+    let apexLift = 0.004;
+    if (state.biome === 'mountain') {
+      apexLift = state.evolution === 'snow_peak' ? 0.145 : 0.105;
+    } else if (state.biome === 'desert') {
+      apexLift = state.evolution === 'emerald_oasis' ? -0.012 : 0.018;
+    } else if (state.biome === 'ocean') {
+      apexLift = -0.006;
+    } else if (state.biome === null) {
+      apexLift = 0.001;
+    }
+
+    const apexR = innerTopR + apexLift;
+    const cx = cell.center.x * apexR;
+    const cy = cell.center.y * apexR;
+    const cz = cell.center.z * apexR;
+
+    getTileColors(state, cell, this.tmpColTop, this.tmpColSide, this.tmpColApex);
+
+    let vIdx = range.terrainStart;
+    const outerInset = 0.985;
+    const innerInset = state.biome === 'mountain' ? 0.72 : 0.85;
+
+    for (let e = 0; e < n; e++) {
+      const v0 = cell.vertices[e];
+      const v1 = cell.vertices[(e + 1) % n];
+
+      // Inner bevel ring
+      const i0x = (cell.center.x * (1 - innerInset) + v0.x * innerInset) * innerTopR;
+      const i0y = (cell.center.y * (1 - innerInset) + v0.y * innerInset) * innerTopR;
+      const i0z = (cell.center.z * (1 - innerInset) + v0.z * innerInset) * innerTopR;
+
+      const i1x = (cell.center.x * (1 - innerInset) + v1.x * innerInset) * innerTopR;
+      const i1y = (cell.center.y * (1 - innerInset) + v1.y * innerInset) * innerTopR;
+      const i1z = (cell.center.z * (1 - innerInset) + v1.z * innerInset) * innerTopR;
+
+      // Outer bevel ring
+      const o0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * outerTopR;
+      const o0y = (cell.center.y * (1 - outerInset) + v0.y * outerInset) * outerTopR;
+      const o0z = (cell.center.z * (1 - outerInset) + v0.z * outerInset) * outerTopR;
+
+      const o1x = (cell.center.x * (1 - outerInset) + v1.x * outerInset) * outerTopR;
+      const o1y = (cell.center.y * (1 - outerInset) + v1.y * outerInset) * outerTopR;
+      const o1z = (cell.center.z * (1 - outerInset) + v1.z * outerInset) * outerTopR;
+
+      // Base skirt ring
+      const b0x = (cell.center.x * (1 - outerInset) + v0.x * outerInset) * baseR;
+      const b0y = (cell.center.y * (1 - outerInset) + v0.y * outerInset) * baseR;
+      const b0z = (cell.center.z * (1 - outerInset) + v0.z * outerInset) * baseR;
+
+      const b1x = (cell.center.x * (1 - outerInset) + v1.x * outerInset) * baseR;
+      const b1y = (cell.center.y * (1 - outerInset) + v1.y * outerInset) * baseR;
+      const b1z = (cell.center.z * (1 - outerInset) + v1.z * outerInset) * baseR;
+
+      // 1. Center fan triangle (CCW outward)
+      vIdx = this.writeTri(
+        vIdx,
+        cx, cy, cz,
+        i0x, i0y, i0z,
+        i1x, i1y, i1z,
+        this.tmpColApex, this.tmpColTop, this.tmpColTop
+      );
+
+      // 2. Bevel quad (inner -> outer)
+      vIdx = this.writeTri(
+        vIdx,
+        i0x, i0y, i0z,
+        o0x, o0y, o0z,
+        o1x, o1y, o1z,
+        this.tmpColTop, this.tmpColTop, this.tmpColTop
+      );
+      vIdx = this.writeTri(
+        vIdx,
+        i0x, i0y, i0z,
+        o1x, o1y, o1z,
+        i1x, i1y, i1z,
+        this.tmpColTop, this.tmpColTop, this.tmpColTop
+      );
+
+      // 3. Side skirt quad (outer -> base)
+      vIdx = this.writeTri(
+        vIdx,
+        o0x, o0y, o0z,
+        b0x, b0y, b0z,
+        b1x, b1y, b1z,
+        this.tmpColSide, this.tmpColSide, this.tmpColSide
+      );
+      vIdx = this.writeTri(
+        vIdx,
+        o0x, o0y, o0z,
+        b1x, b1y, b1z,
+        o1x, o1y, o1z,
+        this.tmpColSide, this.tmpColSide, this.tmpColSide
+      );
+    }
+  }
+
+  private writeWaterGeometry(tileId: number): void {
+    const cell = this.cells[tileId];
+    const state = this.tileStates[tileId];
+    const range = this.ranges[tileId];
+    const n = cell.vertices.length;
+
+    const isOcean = state.biome === 'ocean';
+    const r = isOcean ? PLANET_RADIUS + OCEAN_WATER_HEIGHT + this.springs[tileId].offset * 0.4 : PLANET_RADIUS * 0.9;
+    const deepFactor = state.evolution === 'deep_reef' ? 1.0 : 0.15;
+
+    let vIdx = range.waterStart;
+    const cx = cell.center.x * r;
+    const cy = cell.center.y * r;
+    const cz = cell.center.z * r;
+
+    for (let e = 0; e < n; e++) {
+      const v0 = cell.vertices[e];
+      const v1 = cell.vertices[(e + 1) % n];
+      const nbId = range.edgeNeighbors[e];
+      const nbState = this.tileStates[nbId];
+      const isShoreEdge = isOcean && nbState && nbState.biome !== 'ocean' ? 1.0 : 0.0;
+
+      // Slight radial overlap (1.006) prevents hairline cracks between adjacent ocean tiles
+      const p0x = v0.x * r * 1.006;
+      const p0y = v0.y * r * 1.006;
+      const p0z = v0.z * r * 1.006;
+
+      const p1x = v1.x * r * 1.006;
+      const p1y = v1.y * r * 1.006;
+      const p1z = v1.z * r * 1.006;
+
+      const p = vIdx * 3;
+      this.waterPos[p] = cx; this.waterPos[p + 1] = cy; this.waterPos[p + 2] = cz;
+      this.waterPos[p + 3] = p0x; this.waterPos[p + 4] = p0y; this.waterPos[p + 5] = p0z;
+      this.waterPos[p + 6] = p1x; this.waterPos[p + 7] = p1y; this.waterPos[p + 8] = p1z;
+
+      this.waterShore[vIdx] = 0.0;
+      this.waterShore[vIdx + 1] = isShoreEdge;
+      this.waterShore[vIdx + 2] = isShoreEdge;
+
+      this.waterDeep[vIdx] = deepFactor;
+      this.waterDeep[vIdx + 1] = deepFactor;
+      this.waterDeep[vIdx + 2] = deepFactor;
+
+      vIdx += 3;
+    }
+  }
+
+  public dispose(): void {
+    this.terrainGeo.dispose();
+    (this.terrainMesh.material as THREE.Material).dispose();
+    this.waterGeo.dispose();
+    (this.waterMesh.material as THREE.Material).dispose();
+    this.leyGeo.dispose();
+    this.leyMat.dispose();
+    this.ghostMesh.geometry.dispose();
+    this.ghostMat.dispose();
+    this.wishMesh.geometry.dispose();
+    (this.wishMesh.material as THREE.Material).dispose();
+  }
+}

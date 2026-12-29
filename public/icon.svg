@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#17384d" stop-opacity="0.7" />
+      <stop offset="62%" stop-color="#091522" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="1" />
+    </radialGradient>
+    <radialGradient id="oceanGrad" cx="38%" cy="32%" r="65%">
+      <stop offset="0%" stop-color="#4fd1c5" />
+      <stop offset="52%" stop-color="#1e88a8" />
+      <stop offset="100%" stop-color="#0f3d5e" />
+    </radialGradient>
+    <radialGradient id="atmoRim" cx="50%" cy="50%" r="50%">
+      <stop offset="78%" stop-color="#7ce8ff" stop-opacity="0" />
+      <stop offset="93%" stop-color="#7ce8ff" stop-opacity="0.45" />
+      <stop offset="100%" stop-color="#ffd28c" stop-opacity="0.75" />
+    </radialGradient>
+    <linearGradient id="orbitRing" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffd28c" stop-opacity="0.85" />
+      <stop offset="50%" stop-color="#7ce8ff" stop-opacity="0.3" />
+      <stop offset="100%" stop-color="#ffd28c" stop-opacity="0.1" />
+    </linearGradient>
+    <clipPath id="planetClip">
+      <circle cx="256" cy="256" r="144" />
+    </clipPath>
+  </defs>
+
+  <!-- Pure OLED background -->
+  <rect width="512" height="512" rx="112" fill="#000000" />
+  <rect width="512" height="512" rx="112" fill="url(#bgGlow)" />
+
+  <!-- Subtle stars -->
+  <g fill="#fff7e6">
+    <circle cx="92" cy="108" r="3" opacity="0.9" />
+    <circle cx="418" cy="136" r="2.5" opacity="0.75" />
+    <circle cx="116" cy="404" r="2" opacity="0.7" />
+    <circle cx="396" cy="392" r="3.2" opacity="0.85" />
+    <circle cx="158" cy="76" r="1.8" opacity="0.55" />
+    <circle cx="352" cy="84" r="2" opacity="0.6" />
+    <circle cx="76" cy="264" r="2" opacity="0.5" />
+    <circle cx="436" cy="284" r="2.2" opacity="0.65" />
+  </g>
+
+  <!-- Back orbital arc -->
+  <ellipse
+    cx="256"
+    cy="256"
+    rx="202"
+    ry="68"
+    transform="rotate(-24 256 256)"
+    fill="none"
+    stroke="url(#orbitRing)"
+    stroke-width="3.5"
+    stroke-dasharray="6 8"
+    opacity="0.65"
+  />
+
+  <!-- Planet ocean sphere -->
+  <circle cx="256" cy="256" r="144" fill="url(#oceanGrad)" />
+
+  <!-- Stylized low-poly hex continents clipped to planet -->
+  <g clip-path="url(#planetClip)">
+    <!-- Lush meadow continent -->
+    <polygon points="150,210 206,174 264,192 276,248 228,284 166,266" fill="#4eb86b" />
+    <polygon points="206,174 264,192 238,230 182,216" fill="#6fd47e" />
+    <!-- Forest cluster -->
+    <polygon points="166,266 228,284 214,334 156,314" fill="#2d8a5b" />
+    <!-- Warm terracotta & golden desert -->
+    <polygon points="264,192 332,182 368,232 334,278 276,248" fill="#e6a756" />
+    <polygon points="334,278 386,268 394,322 338,342 294,306" fill="#d97b4c" />
+    <!-- Polar snow cap -->
+    <polygon points="196,118 256,108 318,124 294,158 224,154" fill="#eef6fb" />
+    <!-- Cozy mountain peak -->
+    <polygon points="236,198 260,152 286,200" fill="#7c8796" />
+    <polygon points="260,152 272,175 248,176" fill="#ffffff" />
+    <!-- Tiny cottage roof & warm window -->
+    <polygon points="202,248 220,234 238,248" fill="#d95d39" />
+    <rect x="206" y="248" width="28" height="20" rx="2" fill="#f5e9d4" />
+    <rect x="216" y="253" width="8" height="9" rx="1.5" fill="#ffb84d" />
+    <!-- Soft night terminator shadow on lower-right -->
+    <path d="M 358,136 A 144,144 0 0,1 168,374 A 164,164 0 0,0 358,136 Z" fill="#061426" opacity="0.42" />
+  </g>
+
+  <!-- Atmospheric Fresnel rim -->
+  <circle cx="256" cy="256" r="148" fill="url(#atmoRim)" />
+  <circle cx="256" cy="256" r="144" fill="none" stroke="#9beeff" stroke-opacity="0.35" stroke-width="2.5" />
+
+  <!-- Orbiting golden moon -->
+  <circle cx="404" cy="184" r="20" fill="#ffe2a8" />
+  <circle cx="411" cy="179" r="16" fill="#08121f" opacity="0.25" />
+</svg>

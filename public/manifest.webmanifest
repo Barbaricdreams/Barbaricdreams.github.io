@@ -1,0 +1,20 @@
+{
+  "name": "ORBITA — Living Pocket Planet",
+  "short_name": "ORBITA",
+  "description": "A tactile 3D living pocket planet builder and procedural ecosystem toy.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "categories": ["games", "entertainment"],
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
